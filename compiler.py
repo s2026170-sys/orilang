@@ -284,9 +284,12 @@ class VM:
             "faces": lambda: len(self.state.faces) if self.state else 0,
             "crimp": self._crimp, "petal": self._petal,
             "squash": self._squash, "sink": self._sink,
-            "rabbit_ear": self._rabbit_ear, "lift": self._lift,
+            "rabbit_ear": self._rabbit_ear, "lift": self._lift, "squash_pocket": self._squash_pocket, "precrease": self._precrease,
         }
-    def _record(self, name):
+    def _record(self, name, push=True):
+        if push:
+            if not hasattr(self, "_states"): self._states = []
+            self._states.append(self.state)
         self.history.append((name, self.state.to_layers()))
     def _paper(self, size=100):
         self.state = FaceState.paper(float(size)); self._record("PAPER")
@@ -342,8 +345,19 @@ class VM:
         self.state = self.state.fold_p2p(tuple(src), tuple(dst), "VALLEY",
                                          layers, "TOP", allow_bend=True)
         self._record("LIFT")
+    def _squash_pocket(self, apex, corner, inside):
+        self.state = self.state.squash_pocket(tuple(apex), tuple(corner), tuple(inside))
+        self._record("SQUASH_POCKET")
+    def _precrease(self, src, dst, layers="ALL"):
+        """Fold to make a crease (paper bends), usually followed by undo()."""
+        self.state = self.state.fold_p2p(tuple(src), tuple(dst), "VALLEY",
+                                         layers, "TOP", allow_bend=True)
+        self._record("PRECREASE")
     def _undo(self):
-        raise RuntimeError("undo not supported in face engine yet")
+        # restore previous state (precrease and unfold)
+        if len(self._states) < 2: raise RuntimeError("nothing to undo")
+        self._states.pop(); self.state = self._states[-1]
+        self._record("UNDO", push=False)
 
     def run(self):
         self._exec(self.bc["main"], {})

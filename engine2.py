@@ -149,6 +149,20 @@ class FaceState:
         else: faces = moved + stay
         return FaceState(faces, self.size)
 
+    def squash_pocket(self, apex, corner, inside):
+        """Open a pocket flap and squash it flat: the top layer of the flap
+        reflects across the apex-corner edge, spreading the pocket into a
+        square. The layer underneath stays where it was."""
+        mid = ((apex[0]+corner[0]+inside[0])/3, (apex[1]+corner[1]+inside[1])/3)
+        idx = self._select(f"AT({mid[0]},{mid[1]})")
+        if not idx: raise ValueError("squash: no flap at that point")
+        i = max(idx)
+        refl = reflect_mat(apex, corner)
+        faces = list(self.faces)
+        f = faces.pop(i)
+        faces.append(Face(f.orig, compose(refl, f.mat)))
+        return FaceState(faces, self.size)
+
     def fold_p2p(self, src, dst, kind="VALLEY", layers="ALL", place="AUTO", allow_bend=False):
         mid = ((src[0]+dst[0])/2, (src[1]+dst[1])/2)
         d = (dst[0]-src[0], dst[1]-src[1])
