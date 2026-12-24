@@ -189,9 +189,18 @@ def render_svg(history: list[tuple[str, OrigamiState]], cols: int = 4, cell: int
         scale = (cell - 40) / st.size
         def T(p): return (ox + 20 + p[0]*scale, oy + 30 + (st.size - p[1])*scale)
         parts.append(f'<text x="{ox+20}" y="{oy+18}" font-size="13">{i}. {name}</text>')
-        for layer in st.layers:
+        # shading: lower layers darker, each layer casts a soft offset shadow
+        n = len(st.layers)
+        for i, layer in enumerate(st.layers):
             pts = " ".join(f"{x:.1f},{y:.1f}" for x, y in map(T, layer.poly))
-            fill = "#87CEEB" if layer.side == "FRONT" else "#FFFFFF"
-            parts.append(f'<polygon points="{pts}" fill="{fill}" stroke="#000" stroke-width="1.2"/>')
+            depth = i / max(1, n - 1)          # 0 bottom -> 1 top
+            if layer.side == "FRONT":
+                r = int(70 + 65 * depth); g = int(140 + 66 * depth); b = int(190 + 45 * depth)
+            else:
+                v = int(205 + 50 * depth); r = g = b = v
+            fill = f"rgb({r},{g},{b})"
+            shadow = " ".join(f"{x+3:.1f},{y+4:.1f}" for x, y in map(T, layer.poly))
+            parts.append(f'<polygon points="{shadow}" fill="rgba(0,0,0,0.18)" stroke="none"/>')
+            parts.append(f'<polygon points="{pts}" fill="{fill}" stroke="#222" stroke-width="1.2"/>')
     parts.append("</svg>")
     return "\n".join(parts)
