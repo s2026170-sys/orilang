@@ -209,7 +209,7 @@ def render_svg(history: list[tuple[str, OrigamiState]], cols: int = 4, cell: int
         bx0 = min(pt[0] for pt in allpts); bx1 = max(pt[0] for pt in allpts)
         by0 = min(pt[1] for pt in allpts); by1 = max(pt[1] for pt in allpts)
         w = max(bx1-bx0, 1e-6); h = max(by1-by0, 1e-6)
-        scale = min((cell-40)/w, (cell-50)/h)
+        scale = (cell-40)/140.0  # fixed scale: folded paper must look smaller
         def T(p): return (ox + cell/2 + (p[0]-(bx0+bx1)/2)*scale,
                           oy + cell/2 + 10 - (p[1]-(by0+by1)/2)*scale)
         parts.append(f'<text x="{ox+20}" y="{oy+18}" font-size="13">{i}. {name}</text>')
