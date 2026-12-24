@@ -1,0 +1,310 @@
+"""OriLang compiler: source -> bytecode -> VM.
+
+A real programming language, not markup:
+  let x = 50;
+  fn kite(corner) { fold_p2p(corner, (50, 120.7), VALLEY, at(10, 95)); }
+  for i in range(2) { kite((0,100)); turn_over(); }
+
+Pipeline: lexer -> parser (AST) -> bytecode compiler -> stack VM.
+The VM drives the face-graph engine (engine2), so impossible folds
+are rejected at run time with the source line.
+"""
+from __future__ import annotations
+import re, json, struct
+from engine2 import FaceState
+from orilang import render_svg
+
+# ---------- lexer ----------
+TOKEN_RE = re.compile(r"""
+    (?P<ws>\s+)|(?P<comment>\#[^\n]*)|
+    (?P<str>"[^"]*")|(?P<num>\d+(?:\.\d+)?)|
+    (?P<name>[A-Za-z_][A-Za-z0-9_]*)|
+    (?P<op>==|!=|<=|>=|[-+*/%<>=(){}\[\],;:])""", re.X)
+
+def lex(src):
+    toks, line = [], 1
+    pos = 0
+    for m in TOKEN_RE.finditer(src):
+        if m.start() != pos:
+            raise SyntaxError(f"line {line}: unexpected {src[pos:m.start()]!r}")
+        pos = m.end()
+        kind = m.lastgroup; text = m.group()
+        line += text.count("\n")
+        if kind in ("ws", "comment"): continue
+        toks.append((kind, text, line))
+    toks.append(("eof", "", line))
+    return toks
+
+# ---------- parser (AST as tuples) ----------
+class Parser:
+    def __init__(self, toks): self.toks, self.i = toks, 0
+    def peek(self): return self.toks[self.i]
+    def next(self): t = self.toks[self.i]; self.i += 1; return t
+    def expect(self, text):
+        t = self.next()
+        if t[1] != text: raise SyntaxError(f"line {t[2]}: expected {text!r}, got {t[1]!r}")
+        return t
+    def parse_program(self):
+        body = []
+        while self.peek()[0] != "eof": body.append(self.parse_stmt())
+        return ("program", body)
+    def parse_block(self):
+        self.expect("{"); body = []
+        while self.peek()[1] != "}": body.append(self.parse_stmt())
+        self.expect("}"); return body
+    def parse_stmt(self):
+        kind, text, line = self.peek()
+        if text == "let":
+            self.next(); name = self.next()[1]; self.expect("=")
+            e = self.parse_expr(); self.expect(";")
+            return ("let", name, e, line)
+        if text == "fn":
+            self.next(); name = self.next()[1]; self.expect("(")
+            params = []
+            if self.peek()[1] != ")":
+                params.append(self.next()[1])
+                while self.peek()[1] == ",": self.next(); params.append(self.next()[1])
+            self.expect(")"); body = self.parse_block()
+            return ("fn", name, params, body, line)
+        if text == "return":
+            self.next(); e = self.parse_expr(); self.expect(";")
+            return ("return", e, line)
+        if text == "for":
+            self.next(); var = self.next()[1]; self.expect("in")
+            e = self.parse_expr(); body = self.parse_block()
+            return ("for", var, e, body, line)
+        if text == "if":
+            self.next(); cond = self.parse_expr(); body = self.parse_block()
+            other = []
+            if self.peek()[1] == "else": self.next(); other = self.parse_block()
+            return ("if", cond, body, other, line)
+        e = self.parse_expr(); self.expect(";")
+        return ("expr", e, line)
+    def parse_expr(self): return self.parse_cmp()
+    def parse_cmp(self):
+        left = self.parse_add()
+        while self.peek()[1] in ("==","!=","<",">","<=",">="):
+            op = self.next()[1]; left = ("bin", op, left, self.parse_add())
+        return left
+    def parse_add(self):
+        left = self.parse_mul()
+        while self.peek()[1] in ("+","-"):
+            op = self.next()[1]; left = ("bin", op, left, self.parse_mul())
+        return left
+    def parse_mul(self):
+        left = self.parse_unary()
+        while self.peek()[1] in ("*","/","%"):
+            op = self.next()[1]; left = ("bin", op, left, self.parse_unary())
+        return left
+    def parse_unary(self):
+        if self.peek()[1] == "-":
+            self.next(); return ("neg", self.parse_unary())
+        return self.parse_postfix()
+    def parse_postfix(self):
+        e = self.parse_atom()
+        while True:
+            if self.peek()[1] == "(":
+                self.next(); args = []
+                if self.peek()[1] != ")":
+                    args.append(self.parse_expr())
+                    while self.peek()[1] == ",": self.next(); args.append(self.parse_expr())
+                self.expect(")"); e = ("call", e, args)
+            elif self.peek()[1] == "[":
+                self.next(); idx = self.parse_expr(); self.expect("]")
+                e = ("index", e, idx)
+            else: return e
+    def parse_atom(self):
+        kind, text, line = self.next()
+        if kind == "num": return ("num", float(text))
+        if kind == "str": return ("str", text[1:-1])
+        if text == "(":
+            first = self.parse_expr()
+            if self.peek()[1] == ",":
+                self.next(); second = self.parse_expr(); self.expect(")")
+                return ("point", first, second)
+            self.expect(")"); return first
+        if text == "[":
+            items = []
+            if self.peek()[1] != "]":
+                items.append(self.parse_expr())
+                while self.peek()[1] == ",": self.next(); items.append(self.parse_expr())
+            self.expect("]"); return ("list", items)
+        if kind == "name": return ("name", text)
+        raise SyntaxError(f"line {line}: unexpected {text!r}")
+
+# ---------- bytecode compiler ----------
+# Instruction: (opcode, arg, line)
+class Compiler:
+    def __init__(self):
+        self.code = []          # main chunk
+        self.functions = {}     # name -> (params, code)
+    def emit(self, code, op, arg, line): code.append([op, arg, line])
+    def compile(self, ast):
+        for stmt in ast[1]: self.stmt(self.code, stmt)
+        self.emit(self.code, "HALT", None, 0)
+        return {"main": self.code, "functions": self.functions}
+    def stmt(self, code, s):
+        tag = s[0]
+        if tag == "let":
+            self.expr(code, s[2]); self.emit(code, "STORE", s[1], s[3])
+        elif tag == "fn":
+            body = []
+            for st in s[3]: self.stmt(body, st)
+            self.emit(body, "CONST", None, s[4]); self.emit(body, "RETURN", None, s[4])
+            self.functions[s[1]] = [s[2], body]
+        elif tag == "return":
+            self.expr(code, s[1]); self.emit(code, "RETURN", None, s[2])
+        elif tag == "expr":
+            self.expr(code, s[1]); self.emit(code, "POP", None, s[2])
+        elif tag == "for":
+            # for var in expr { body }  -> iterator protocol via FOR_ITER
+            self.expr(code, s[2])
+            self.emit(code, "GET_ITER", None, s[4])
+            loop_start = len(code)
+            self.emit(code, "FOR_ITER", None, s[4])   # arg patched to end
+            self.emit(code, "STORE", s[1], s[4])
+            for st in s[3]: self.stmt(code, st)
+            self.emit(code, "JUMP", loop_start, s[4])
+            code[loop_start][1] = len(code)
+        elif tag == "if":
+            self.expr(code, s[1])
+            jf = len(code); self.emit(code, "JUMP_IF_FALSE", None, s[4])
+            for st in s[2]: self.stmt(code, st)
+            j = len(code); self.emit(code, "JUMP", None, s[4])
+            code[jf][1] = len(code)
+            for st in s[3]: self.stmt(code, st)
+            code[j][1] = len(code)
+    def expr(self, code, e):
+        tag = e[0]
+        if tag in ("num", "str"): self.emit(code, "CONST", e[1], 0)
+        elif tag == "name": self.emit(code, "LOAD", e[1], 0)
+        elif tag == "point":
+            self.expr(code, e[1]); self.expr(code, e[2]); self.emit(code, "POINT", None, 0)
+        elif tag == "list":
+            for it in e[1]: self.expr(code, it)
+            self.emit(code, "LIST", len(e[1]), 0)
+        elif tag == "neg":
+            self.expr(code, e[1]); self.emit(code, "NEG", None, 0)
+        elif tag == "bin":
+            self.expr(code, e[2]); self.expr(code, e[3]); self.emit(code, "BINOP", e[1], 0)
+        elif tag == "index":
+            self.expr(code, e[1]); self.expr(code, e[2]); self.emit(code, "INDEX", None, 0)
+        elif tag == "call":
+            for a in e[2]: self.expr(code, a)
+            self.expr(code, e[1]); self.emit(code, "CALL", len(e[2]), 0)
+
+def compile_source(src: str) -> dict:
+    return Compiler().compile(Parser(lex(src)).parse_program())
+
+# ---------- VM ----------
+class VM:
+    def __init__(self, bytecode):
+        self.bc = bytecode
+        self.state: FaceState | None = None
+        self.history = []
+        self.globals = {
+            "VALLEY": "VALLEY", "MOUNTAIN": "MOUNTAIN",
+            "ALL": "ALL", "TOP": "TOP", "BOTTOM": "BOTTOM", "INSIDE": "INSIDE",
+            "range": lambda n: list(range(int(n))),
+            "print": lambda *a: print(*a),
+            "at": lambda x, y: f"AT({x},{y})",
+            "paper": self._paper, "turn_over": self._turn_over,
+            "rotate": self._rotate, "fold_p2p": self._fold_p2p,
+            "fold_line": self._fold_line, "inside_reverse": self._inside_reverse,
+            "outside_reverse": self._outside_reverse, "undo": self._undo,
+            "faces": lambda: len(self.state.faces) if self.state else 0,
+        }
+    def _record(self, name):
+        self.history.append((name, self.state.to_layers()))
+    def _paper(self, size=100):
+        self.state = FaceState.paper(float(size)); self._record("PAPER")
+    def _turn_over(self):
+        self.state = self.state.turn_over(); self._record("TURN_OVER")
+    def _rotate(self, deg):
+        self.state = self.state.rotate(float(deg)); self._record("ROTATE")
+    def _fold_p2p(self, src, dst, kind="VALLEY", layers="ALL", place="AUTO"):
+        self.state = self.state.fold_p2p(tuple(src), tuple(dst), kind, layers, place)
+        self._record("FOLD_P2P")
+    def _fold_line(self, a, b, move, kind="VALLEY", layers="ALL", place="AUTO"):
+        self.state = self.state.fold_line(tuple(a), tuple(b), move > 0, kind, layers, place)
+        self._record("FOLD_LINE")
+    def _inside_reverse(self, src, dst):
+        self._fold_p2p(src, dst, "VALLEY", "TOP", "INSIDE")
+    def _outside_reverse(self, src, dst):
+        self._fold_p2p(src, dst, "MOUNTAIN", "TOP2", "BOTTOM")
+    def _undo(self):
+        raise RuntimeError("undo not supported in face engine yet")
+
+    def run(self):
+        self._exec(self.bc["main"], {})
+        return self.state
+
+    def _exec(self, code, env):
+        stack, pc = [], 0
+        while pc < len(code):
+            op, arg, line = code[pc]; pc += 1
+            try:
+                if op == "CONST": stack.append(arg)
+                elif op == "LOAD":
+                    if arg in env: stack.append(env[arg])
+                    elif arg in self.globals: stack.append(self.globals[arg])
+                    elif arg in self.bc["functions"]: stack.append(("fn", arg))
+                    else: raise NameError(f"undefined name {arg!r}")
+                elif op == "STORE": env[arg] = stack.pop()
+                elif op == "POP": stack.pop()
+                elif op == "POINT":
+                    y = stack.pop(); x = stack.pop(); stack.append((x, y))
+                elif op == "LIST":
+                    items = list(stack[-arg:]) if arg else []
+                    if arg: del stack[-arg:]
+                    stack.append(items)
+                elif op == "NEG": stack.append(-stack.pop())
+                elif op == "BINOP":
+                    r = stack.pop(); l = stack.pop()
+                    stack.append({"+":l+r,"-":l-r,"*":l*r,"/":l/r,"%":l%r,
+                                  "==":l==r,"!=":l!=r,"<":l<r,">":l>r,
+                                  "<=":l<=r,">=":l>=r}[arg])
+                elif op == "INDEX":
+                    idx = stack.pop(); obj = stack.pop(); stack.append(obj[int(idx)])
+                elif op == "GET_ITER": stack.append(iter(stack.pop()))
+                elif op == "FOR_ITER":
+                    try: stack.append(next(stack[-1]))
+                    except StopIteration:
+                        stack.pop(); pc = arg
+                elif op == "JUMP": pc = arg
+                elif op == "JUMP_IF_FALSE":
+                    if not stack.pop(): pc = arg
+                elif op == "CALL":
+                    fn = stack.pop()
+                    args = stack[-arg:] if arg else []
+                    if arg: del stack[-arg:]
+                    if isinstance(fn, tuple) and fn[0] == "fn":
+                        params, body = self.bc["functions"][fn[1]]
+                        if len(args) != len(params):
+                            raise TypeError(f"{fn[1]} takes {len(params)} args, got {len(args)}")
+                        stack.append(self._exec(body, dict(zip(params, args))))
+                    else:
+                        stack.append(fn(*args))
+                elif op == "RETURN": return stack.pop() if stack else None
+                elif op == "HALT": return None
+                else: raise RuntimeError(f"bad opcode {op}")
+            except Exception as e:
+                raise RuntimeError(f"line {line}: {e}") from e
+        return None
+
+def run_source(src: str) -> VM:
+    vm = VM(compile_source(src)); vm.run(); return vm
+
+if __name__ == "__main__":
+    import sys, pathlib
+    src = pathlib.Path(sys.argv[1]).read_text()
+    bc = compile_source(src)
+    if "--dis" in sys.argv:
+        for i, ins in enumerate(bc["main"]): print(i, ins)
+        for name, (params, body) in bc["functions"].items():
+            print(f"fn {name}({params})")
+            for i, ins in enumerate(body): print(" ", i, ins)
+    vm = VM(bc); vm.run()
+    out = pathlib.Path("output") / (pathlib.Path(sys.argv[1]).stem + "_vm.svg")
+    out.write_text(render_svg(vm.history))
+    print(f"OK faces={len(vm.state.faces)} steps={len(vm.history)} SVG={out}")
