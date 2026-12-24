@@ -1,0 +1,5 @@
+# Diagonal fold, then fold corners to center
+PAPER 100
+FOLD_P2P (0,0)->(100,100) TYPE=VALLEY
+FOLD_P2P (100,0)->(50,50) TYPE=VALLEY
+FOLD_P2P (0,100)->(50,50) TYPE=VALLEY
