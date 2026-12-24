@@ -1,12 +1,18 @@
-# Crane, flat diagram steps (bird base via kite folds + petal lift)
+# Crane following the standard 15-step diagram (flat steps 1-13;
+# step 14-15 are 3D shaping, out of scope)
 paper(100);
-fold_p2p((0, 0), (100, 100), VALLEY);
-fold_p2p((100, 0), (0, 100), VALLEY);
-fn kite() {
-    fold_p2p((0, 100), (50, 120.7), VALLEY);
-    fold_p2p((100, 100), (50, 120.7), VALLEY);
-    lift((50, 50), (50, 110), at(50, 60));
-}
-kite();
-inside_reverse((50, 110), (50, 90));
+fold_p2p((0, 0), (100, 100), VALLEY);        # 1 half
+fold_p2p((100, 0), (0, 100), VALLEY);        # 2 half (preliminary base)
+squash_pocket((50, 50), (100, 100), (50, 100));  # 3-4 squash pocket
+turn_over();                                  # 5
+squash_pocket((50, 50), (0, 100), (50, 100));    # 6 squash other side
+# 7 kite precreases, then unfold
+precrease((0, 100), (50, 120.7), at(10, 95));
+undo();
+precrease((100, 100), (50, 120.7), at(90, 95));
+undo();
+lift((50, 50), (50, 110), at(50, 60));        # 8 lift tip, make pocket
+turn_over();                                  # 10
+lift((50, 50), (50, 110), at(50, 60));        # 11 same on other side
+inside_reverse((50, 110), (50, 90));          # 13 head
 print("crane faces:", faces());
