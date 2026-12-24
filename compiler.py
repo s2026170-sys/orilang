@@ -17,9 +17,9 @@ from orilang import render_svg
 # ---------- lexer ----------
 TOKEN_RE = re.compile(r"""
     (?P<ws>\s+)|(?P<comment>\#[^\n]*)|
-    (?P<str>"[^"]*")|(?P<num>\d+(?:\.\d+)?)|
-    (?P<name>[A-Za-z_][A-Za-z0-9_]*)|
-    (?P<op>==|!=|<=|>=|[-+*/%<>=(){}\[\],;:])""", re.X)
+    (?P<str>"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')|(?P<num>\d+(?:\.\d+)?)|
+    (?P<name>[^\W\d]\w*)|
+    (?P<op>==|!=|<=|>=|&&|\|\||\+=|-=|\*=|/=|[-+*/%<>=(){}\[\],;:!?.])""", re.X)
 
 def lex(src):
     toks, line = [], 1
@@ -78,6 +78,10 @@ class Parser:
             return ("while", cond, body, line)
         if text in ("break", "continue"):
             self.next(); self.expect(";"); return (text, line)
+        if kind == "name" and self.toks[self.i+1][1] in ("+=", "-=", "*=", "/="):
+            name = self.next()[1]; op = self.next()[1][0]
+            e = self.parse_expr(); self.expect(";")
+            return ("assign", name, ("bin", op, ("name", name), e), line)
         if kind == "name" and self.toks[self.i+1][1] == "=":
             name = self.next()[1]; self.expect("=")
             e = self.parse_expr(); self.expect(";")
@@ -89,7 +93,22 @@ class Parser:
             return ("if", cond, body, other, line)
         e = self.parse_expr(); self.expect(";")
         return ("expr", e, line)
-    def parse_expr(self): return self.parse_cmp()
+    def parse_expr(self):
+        e = self.parse_or()
+        if self.peek()[1] == "?":
+            self.next(); a = self.parse_expr(); self.expect(":")
+            b = self.parse_expr(); return ("ternary", e, a, b)
+        return e
+    def parse_or(self):
+        left = self.parse_and()
+        while self.peek()[1] == "||":
+            self.next(); left = ("bin", "||", left, self.parse_and())
+        return left
+    def parse_and(self):
+        left = self.parse_cmp()
+        while self.peek()[1] == "&&":
+            self.next(); left = ("bin", "&&", left, self.parse_cmp())
+        return left
     def parse_cmp(self):
         left = self.parse_add()
         while self.peek()[1] in ("==","!=","<",">","<=",">="):
@@ -108,6 +127,8 @@ class Parser:
     def parse_unary(self):
         if self.peek()[1] == "-":
             self.next(); return ("neg", self.parse_unary())
+        if self.peek()[1] == "!":
+            self.next(); return ("not", self.parse_unary())
         return self.parse_postfix()
     def parse_postfix(self):
         e = self.parse_atom()
@@ -118,6 +139,9 @@ class Parser:
                     args.append(self.parse_expr())
                     while self.peek()[1] == ",": self.next(); args.append(self.parse_expr())
                 self.expect(")"); e = ("call", e, args)
+            elif self.peek()[1] == ".":
+                self.next(); member = self.next()[1]
+                e = ("member", e, member)
             elif self.peek()[1] == "[":
                 self.next(); idx = self.parse_expr(); self.expect("]")
                 e = ("index", e, idx)
@@ -125,7 +149,9 @@ class Parser:
     def parse_atom(self):
         kind, text, line = self.next()
         if kind == "num": return ("num", float(text))
-        if kind == "str": return ("str", text[1:-1])
+        if kind == "str":
+            return ("str", text[1:-1].encode().decode("unicode_escape")
+                    if "\\" in text else text[1:-1])
         if text == "(":
             first = self.parse_expr()
             if self.peek()[1] == ",":
@@ -216,6 +242,16 @@ class Compiler:
         elif tag == "list":
             for it in e[1]: self.expr(code, it)
             self.emit(code, "LIST", len(e[1]), 0)
+        elif tag == "not":
+            self.expr(code, e[1]); self.emit(code, "NOT", None, 0)
+        elif tag == "member":
+            self.expr(code, e[1]); self.emit(code, "MEMBER", e[2], 0)
+        elif tag == "ternary":
+            self.expr(code, e[1])
+            jf = len(code); self.emit(code, "JUMP_IF_FALSE", None, 0)
+            self.expr(code, e[2])
+            j = len(code); self.emit(code, "JUMP", None, 0)
+            code[jf][1] = len(code); self.expr(code, e[3]); code[j][1] = len(code)
         elif tag == "neg":
             self.expr(code, e[1]); self.emit(code, "NEG", None, 0)
         elif tag == "bin":
@@ -292,11 +328,19 @@ class VM:
                     if arg: del stack[-arg:]
                     stack.append(items)
                 elif op == "NEG": stack.append(-stack.pop())
+                elif op == "NOT": stack.append(not stack.pop())
+                elif op == "MEMBER":
+                    obj = stack.pop()
+                    stack.append(obj[0] if arg == "x" else obj[1] if arg == "y"
+                                 else getattr(obj, arg))
                 elif op == "BINOP":
                     r = stack.pop(); l = stack.pop()
-                    stack.append({"+":l+r,"-":l-r,"*":l*r,"/":l/r,"%":l%r,
-                                  "==":l==r,"!=":l!=r,"<":l<r,">":l>r,
-                                  "<=":l<=r,">=":l>=r}[arg])
+                    ops = {"+": lambda: l+r, "-": lambda: l-r, "*": lambda: l*r,
+                           "/": lambda: l/r, "%": lambda: l%r, "==": lambda: l==r,
+                           "!=": lambda: l!=r, "<": lambda: l<r, ">": lambda: l>r,
+                           "<=": lambda: l<=r, ">=": lambda: l>=r,
+                           "&&": lambda: bool(l and r), "||": lambda: bool(l or r)}
+                    stack.append(ops[arg]())
                 elif op == "INDEX":
                     idx = stack.pop(); obj = stack.pop(); stack.append(obj[int(idx)])
                 elif op == "GET_ITER": stack.append(iter(stack.pop()))
