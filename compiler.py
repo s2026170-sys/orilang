@@ -284,7 +284,7 @@ class VM:
             "faces": lambda: len(self.state.faces) if self.state else 0,
             "crimp": self._crimp, "petal": self._petal,
             "squash": self._squash, "sink": self._sink,
-            "rabbit_ear": self._rabbit_ear,
+            "rabbit_ear": self._rabbit_ear, "lift": self._lift,
         }
     def _record(self, name):
         self.history.append((name, self.state.to_layers()))
@@ -301,9 +301,13 @@ class VM:
         self.state = self.state.fold_line(tuple(a), tuple(b), move > 0, kind, layers, place)
         self._record("FOLD_LINE")
     def _inside_reverse(self, src, dst):
-        self._fold_p2p(src, dst, "VALLEY", "TOP", "INSIDE")
+        self.state = self.state.fold_p2p(tuple(src), tuple(dst), "VALLEY",
+                                         "TOP", "INSIDE", allow_bend=True)
+        self._record("INSIDE_REVERSE")
     def _outside_reverse(self, src, dst):
-        self._fold_p2p(src, dst, "MOUNTAIN", "TOP2", "BOTTOM")
+        self.state = self.state.fold_p2p(tuple(src), tuple(dst), "MOUNTAIN",
+                                         "TOP2", "BOTTOM", allow_bend=True)
+        self._record("OUTSIDE_REVERSE")
     # --- macros: defined as checked sequences of primitive folds ---
     def _crimp(self, a, b, offset, layers="ALL"):
         """段折り: valley fold along a-b, then mountain fold parallel, offset away."""
@@ -333,6 +337,11 @@ class VM:
         """うさぎの耳折り: two valley folds meeting at the tip."""
         self._fold_p2p(a, tip, "VALLEY", layers)
         self._fold_p2p(b, tip, "VALLEY", layers)
+    def _lift(self, src, dst, layers="TOP"):
+        """Petal lift: paper bends along existing creases (allow_bend)."""
+        self.state = self.state.fold_p2p(tuple(src), tuple(dst), "VALLEY",
+                                         layers, "TOP", allow_bend=True)
+        self._record("LIFT")
     def _undo(self):
         raise RuntimeError("undo not supported in face engine yet")
 

@@ -99,7 +99,7 @@ class FaceState:
             return {max(cand)}
         raise ValueError(f"bad LAYERS={layers}")
 
-    def fold_line(self, a, b, move_positive, kind="VALLEY", layers="ALL", place="AUTO"):
+    def fold_line(self, a, b, move_positive, kind="VALLEY", layers="ALL", place="AUTO", allow_bend=False):
         sel = self._select(layers)
         # split selected faces by crease (in folded space; preimage in orig)
         pieces: list[tuple[Face, bool]] = []  # (face, moves?)
@@ -132,7 +132,7 @@ class FaceState:
                 # both transforms agree on a true hinge)
                 e1, e2 = apply(fi.mat, edge[0]), apply(fi.mat, edge[1])
                 d = max(abs(side_of(e1,a,b)), abs(side_of(e2,a,b))) / math.dist(a,b)
-                if d > 1e-6:
+                if d > 1e-6 and not allow_bend:
                     raise ValueError(
                         f"impossible fold: it would tear the paper. Two connected "
                         f"faces (sharing an edge in the sheet) are split by this "
@@ -149,11 +149,11 @@ class FaceState:
         else: faces = moved + stay
         return FaceState(faces, self.size)
 
-    def fold_p2p(self, src, dst, kind="VALLEY", layers="ALL", place="AUTO"):
+    def fold_p2p(self, src, dst, kind="VALLEY", layers="ALL", place="AUTO", allow_bend=False):
         mid = ((src[0]+dst[0])/2, (src[1]+dst[1])/2)
         d = (dst[0]-src[0], dst[1]-src[1])
         a = (mid[0]-d[1], mid[1]+d[0]); b = (mid[0]+d[1], mid[1]-d[0])
-        return self.fold_line(a, b, side_of(src,a,b) > 0, kind, layers, place)
+        return self.fold_line(a, b, side_of(src,a,b) > 0, kind, layers, place, allow_bend)
 
     def turn_over(self):
         s = self.size
