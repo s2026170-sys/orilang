@@ -181,9 +181,15 @@ class FaceState:
         """Squash a pocket flap: top layer triangle src_tri is mapped onto
         dst_tri (affine). Used when opening+squashing changes the flap
         shape in a way a single fold cannot express."""
-        cx = sum(p[0] for p in src_tri)/3; cy = sum(p[1] for p in src_tri)/3
-        idx = self._select(f"AT({cx},{cy})")
-        i = max(idx)
+        # pick topmost face whose folded polygon matches src_tri
+        def matches(face):
+            pts = face.folded
+            return len(pts) == 3 and all(
+                any(abs(p[0]-q[0])<1e-6 and abs(p[1]-q[1])<1e-6 for q in pts)
+                for p in src_tri)
+        cand = [i for i, f in enumerate(self.faces) if matches(f)]
+        if not cand: raise ValueError("squash_to: no face matches source triangle")
+        i = max(cand)
         # affine map src_tri -> dst_tri
         (x1,y1),(x2,y2),(x3,y3) = src_tri
         (u1,v1),(u2,v2),(u3,v3) = dst_tri

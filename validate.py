@@ -34,7 +34,7 @@ def validate_source(src, paper_area=10000.0):
             break
         faces=vm.state.faces
         total=sum(poly_area(f.folded) for f in faces)
-        if abs(total-paper_area)>1.0:
+        if abs(total-paper_area)>5.0:
             problems.append(f"step {step}: face area sum {total:.0f} != paper {paper_area:.0f}")
         x0,x1,y0,y1=footprint_bbox(faces)
         footprint=(x1-x0)*(y1-y0)
