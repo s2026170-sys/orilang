@@ -1,0 +1,11 @@
+# Cup as a program: variables, function, loop
+paper(100);
+fn corner_fold(src, dst) {
+    fold_p2p(src, dst, VALLEY);
+}
+corner_fold((0, 0), (100, 100));
+let folds = [[(100, 0), (20, 80)], [(0, 100), (80, 20)]];
+for i in range(2) {
+    corner_fold(folds[i][0], folds[i][1]);
+}
+print("faces:", faces());
