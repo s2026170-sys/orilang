@@ -282,6 +282,9 @@ class VM:
             "fold_line": self._fold_line, "inside_reverse": self._inside_reverse,
             "outside_reverse": self._outside_reverse, "undo": self._undo,
             "faces": lambda: len(self.state.faces) if self.state else 0,
+            "crimp": self._crimp, "petal": self._petal,
+            "squash": self._squash, "sink": self._sink,
+            "rabbit_ear": self._rabbit_ear,
         }
     def _record(self, name):
         self.history.append((name, self.state.to_layers()))
@@ -301,6 +304,35 @@ class VM:
         self._fold_p2p(src, dst, "VALLEY", "TOP", "INSIDE")
     def _outside_reverse(self, src, dst):
         self._fold_p2p(src, dst, "MOUNTAIN", "TOP2", "BOTTOM")
+    # --- macros: defined as checked sequences of primitive folds ---
+    def _crimp(self, a, b, offset, layers="ALL"):
+        """段折り: valley fold along a-b, then mountain fold parallel, offset away."""
+        import math
+        a, b = tuple(a), tuple(b)
+        d = (b[0]-a[0], b[1]-a[1]); n = math.hypot(*d)
+        normal = (-d[1]/n, d[0]/n)
+        a2 = (a[0]+normal[0]*offset, a[1]+normal[1]*offset)
+        b2 = (b[0]+normal[0]*offset, b[1]+normal[1]*offset)
+        self._fold_line(a, b, 1, "VALLEY", layers)
+        self._fold_line(a2, b2, -1, "MOUNTAIN", layers)
+    def _petal(self, left, right, tip, top, layers_left, layers_right, layers_tip):
+        """花弁折り: kite folds (edges to center), then lift the tip up."""
+        self._fold_p2p(left, top, "VALLEY", layers_left)
+        self._fold_p2p(right, top, "VALLEY", layers_right)
+        self._fold_p2p(tip, top, "VALLEY", layers_tip, "TOP")
+    def _squash(self, corner, center, layers="TOP"):
+        """つぶし折り (flat approximation): open pocket corner and flatten
+        symmetrically to the center line. Two valley folds."""
+        cx, cy = center; x, y = corner
+        self._fold_p2p(corner, (cx, y), "VALLEY", layers)
+        self._fold_p2p((cx, y), center, "VALLEY", layers)
+    def _sink(self, tip, dst, layers="TOP"):
+        """沈め折り (open sink, flat): fold tip down, then tuck inside."""
+        self._fold_p2p(tip, dst, "MOUNTAIN", layers, "BOTTOM")
+    def _rabbit_ear(self, a, b, tip, layers="TOP"):
+        """うさぎの耳折り: two valley folds meeting at the tip."""
+        self._fold_p2p(a, tip, "VALLEY", layers)
+        self._fold_p2p(b, tip, "VALLEY", layers)
     def _undo(self):
         raise RuntimeError("undo not supported in face engine yet")
 
