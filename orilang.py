@@ -230,6 +230,29 @@ def render_svg(history: list[tuple[str, OrigamiState]], cols: int = 4, cell: int
             c1 = (mx - dy/2, my + dx/2); c2 = (mx + dy/2, my - dx/2)
             dash = "6,4" if kind == "VALLEY" else "10,3,2,3"
             color = "#2563eb" if kind == "VALLEY" else "#dc2626"
+            # clip crease segment to the paper's current bounding box
+            allpts = [pt for layer in st.layers for pt in layer.poly]
+            bx0 = min(pt[0] for pt in allpts); bx1 = max(pt[0] for pt in allpts)
+            by0 = min(pt[1] for pt in allpts); by1 = max(pt[1] for pt in allpts)
+            def clip(p, q):
+                # Liang-Barsky against bbox
+                dx, dy = q[0]-p[0], q[1]-p[1]
+                t0, t1 = 0.0, 1.0
+                for pp, qq in [(-dx, p[0]-bx0), (dx, bx1-p[0]),
+                               (-dy, p[1]-by0), (dy, by1-p[1])]:
+                    if abs(pp) < 1e-9:
+                        if qq < 0: return None
+                    else:
+                        r = qq/pp
+                        if pp < 0: t0 = max(t0, r)
+                        else: t1 = min(t1, r)
+                        if t0 > t1: return None
+                return ((p[0]+t0*dx, p[1]+t0*dy), (p[0]+t1*dx, p[1]+t1*dy))
+            clipped = clip(c1, c2)
+            if clipped: c1, c2 = clipped
+            # clamp arrow endpoints into paper bbox (no arrows from empty space)
+            src = (min(max(src[0], bx0), bx1), min(max(src[1], by0), by1))
+            dst = (min(max(dst[0], bx0), bx1), min(max(dst[1], by0), by1))
             x1, y1 = T(c1); x2, y2 = T(c2)
             parts.append(f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" '
                          f'stroke="{color}" stroke-width="1.6" stroke-dasharray="{dash}"/>')
