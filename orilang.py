@@ -197,8 +197,12 @@ def render_svg(history: list[tuple[str, OrigamiState]], cols: int = 4, cell: int
     rows = math.ceil(len(history) / cols)
     parts = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{cols*cell}" height="{rows*cell}" '
              f'viewBox="0 0 {cols*cell} {rows*cell}" font-family="sans-serif">',
-             f'<rect width="100%" height="100%" fill="#fafafa"/>']
-    for i, (name, st) in enumerate(history):
+             f'<rect width="100%" height="100%" fill="#fafafa"/>',
+             '<defs><marker id="arr" markerWidth="8" markerHeight="8" refX="6" refY="3" '
+             'orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#111"/></marker></defs>']
+    for i, entry in enumerate(history):
+        name, st = entry[0], entry[1]
+        arrow = entry[2] if len(entry) > 2 else None
         ox, oy = (i % cols) * cell, (i // cols) * cell
         scale = (cell - 40) / st.size
         def T(p): return (ox + 20 + p[0]*scale, oy + 30 + (st.size - p[1])*scale)
@@ -216,5 +220,23 @@ def render_svg(history: list[tuple[str, OrigamiState]], cols: int = 4, cell: int
             shadow = " ".join(f"{x+3:.1f},{y+4:.1f}" for x, y in map(T, layer.poly))
             parts.append(f'<polygon points="{shadow}" fill="rgba(0,0,0,0.18)" stroke="none"/>')
             parts.append(f'<polygon points="{pts}" fill="{fill}" stroke="#222" stroke-width="1.2"/>')
+        if arrow:
+            # crease line + curved arrow src -> dst, standard symbols:
+            # valley = blue dashed, mountain = red dash-dot
+            src, dst, kind = arrow
+            mx, my = (src[0]+dst[0])/2, (src[1]+dst[1])/2
+            dx, dy = dst[0]-src[0], dst[1]-src[1]
+            # crease is perpendicular bisector of src-dst
+            c1 = (mx - dy/2, my + dx/2); c2 = (mx + dy/2, my - dx/2)
+            dash = "6,4" if kind == "VALLEY" else "10,3,2,3"
+            color = "#2563eb" if kind == "VALLEY" else "#dc2626"
+            x1, y1 = T(c1); x2, y2 = T(c2)
+            parts.append(f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" '
+                         f'stroke="{color}" stroke-width="1.6" stroke-dasharray="{dash}"/>')
+            sx, sy = T(src); ex, ey = T(dst)
+            cx, cy = (sx+ex)/2 - (ey-sy)*0.25, (sy+ey)/2 + (ex-sx)*0.25
+            parts.append(f'<path d="M {sx:.1f} {sy:.1f} Q {cx:.1f} {cy:.1f} {ex:.1f} {ey:.1f}" '
+                         f'fill="none" stroke="#111" stroke-width="2.2" marker-end="url(#arr)"/>')
+            parts.append(f'<circle cx="{sx:.1f}" cy="{sy:.1f}" r="3.5" fill="#111"/>')
     parts.append("</svg>")
     return "\n".join(parts)

@@ -286,11 +286,15 @@ class VM:
             "squash": self._squash, "sink": self._sink,
             "rabbit_ear": self._rabbit_ear, "lift": self._lift, "squash_pocket": self._squash_pocket, "precrease": self._precrease,
         }
-    def _record(self, name, push=True):
+    def _attach_arrow(self, arrow):
+        if self.history:
+            name, layers, _ = self.history[-1]
+            self.history[-1] = (name, layers, arrow)
+    def _record(self, name, push=True, arrow=None):
         if push:
             if not hasattr(self, "_states"): self._states = []
             self._states.append(self.state)
-        self.history.append((name, self.state.to_layers()))
+        self.history.append((name, self.state.to_layers(), arrow))
     def _paper(self, size=100):
         self.state = FaceState.paper(float(size)); self._record("PAPER")
     def _turn_over(self):
@@ -298,12 +302,14 @@ class VM:
     def _rotate(self, deg):
         self.state = self.state.rotate(float(deg)); self._record("ROTATE")
     def _fold_p2p(self, src, dst, kind="VALLEY", layers="ALL", place="AUTO"):
+        self._attach_arrow((tuple(src), tuple(dst), kind))
         self.state = self.state.fold_p2p(tuple(src), tuple(dst), kind, layers, place)
         self._record("FOLD_P2P")
     def _fold_line(self, a, b, move, kind="VALLEY", layers="ALL", place="AUTO"):
         self.state = self.state.fold_line(tuple(a), tuple(b), move > 0, kind, layers, place)
         self._record("FOLD_LINE")
     def _inside_reverse(self, src, dst):
+        self._attach_arrow((tuple(src), tuple(dst), "VALLEY"))
         self.state = self.state.fold_p2p(tuple(src), tuple(dst), "VALLEY",
                                          "TOP", "INSIDE", allow_bend=True)
         self._record("INSIDE_REVERSE")
@@ -342,14 +348,17 @@ class VM:
         self._fold_p2p(b, tip, "VALLEY", layers)
     def _lift(self, src, dst, layers="TOP"):
         """Petal lift: paper bends along existing creases (allow_bend)."""
+        self._attach_arrow((tuple(src), tuple(dst), "VALLEY"))
         self.state = self.state.fold_p2p(tuple(src), tuple(dst), "VALLEY",
                                          layers, "TOP", allow_bend=True)
         self._record("LIFT")
     def _squash_pocket(self, apex, corner, inside):
+        self._attach_arrow((tuple(corner), tuple(apex), "VALLEY"))
         self.state = self.state.squash_pocket(tuple(apex), tuple(corner), tuple(inside))
         self._record("SQUASH_POCKET")
     def _precrease(self, src, dst, layers="ALL"):
         """Fold to make a crease (paper bends), usually followed by undo()."""
+        self._attach_arrow((tuple(src), tuple(dst), "VALLEY"))
         self.state = self.state.fold_p2p(tuple(src), tuple(dst), "VALLEY",
                                          layers, "TOP", allow_bend=True)
         self._record("PRECREASE")
