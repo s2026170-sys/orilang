@@ -1,0 +1,15 @@
+# Accordion pleats with a while loop and computed coordinates
+paper(100);
+let n = 5;
+let step = 100 / n;
+let i = 1;
+while i < n {
+    let x = i * step;
+    if i % 2 == 1 {
+        fold_line((x, 0), (x, 100), 1, VALLEY);
+    } else {
+        fold_line((x, 0), (x, 100), -1, MOUNTAIN);
+    }
+    i = i + 1;
+}
+print("pleats done, faces:", faces());
