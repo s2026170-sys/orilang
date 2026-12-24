@@ -88,6 +88,17 @@ class OrigamiState:
                 stay.append(layer); continue
             keep = clip(layer.poly, a, b, keep_positive=not move_positive)
             mv = clip(layer.poly, a, b, keep_positive=move_positive)
+            if mv and not keep:
+                # Whole layer moves: physically possible only if it is hinged
+                # on the crease line (some edge/vertex touches the line).
+                import math as _m
+                d = min(abs(side_of(v, a, b)) / _m.dist(a, b) for v in layer.poly)
+                if d > 1e-6:
+                    raise ValueError(
+                        "layer would teleport: it moves as a whole but does not "
+                        "touch the fold line (no hinge). In real paper this fold "
+                        "is impossible; pick a crease that cuts the layer or a "
+                        "different LAYERS selection")
             if keep: stay.append(Layer(keep, layer.side))
             if mv:
                 flipped = [reflect(p, a, b) for p in mv]
@@ -150,6 +161,7 @@ def parse_program(text: str) -> list[tuple[str, tuple]]:
             g = m.groups()
             cmds.append(("FOLD_P2P", ((float(g[0]),float(g[1])),(float(g[2]),float(g[3])), g[4], g[5] or "ALL", g[6] or "AUTO"))); continue
         if line == "TURN_OVER": cmds.append(("TURN_OVER", ())); continue
+        if line == "UNDO": cmds.append(("UNDO", ())); continue
         # Macros (expanded to primitive folds):
         # INSIDE_REVERSE (x,y)->(x,y) : fold tip and tuck it inside the pocket
         m = re.match(rf"INSIDE_REVERSE\s+\({NUM},{NUM}\)->\({NUM},{NUM}\)$", line)
@@ -175,6 +187,8 @@ def run(text: str) -> list[tuple[str, OrigamiState]]:
         elif name == "FOLD_P2P": state = state.fold_p2p(*args)
         elif name == "TURN_OVER": state = state.turn_over()
         elif name == "ROTATE": state = state.rotate(args[0])
+        elif name == "UNDO":
+            history.pop(); state = history[-1][1]; continue
         history.append((name, state))
     return history
 

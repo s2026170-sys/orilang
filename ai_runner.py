@@ -81,6 +81,12 @@ def run_ai_code(text: str) -> dict:
                 state = state.turn_over()
             elif name == "ROTATE":
                 state = state.rotate(args[0])
+            elif name == "UNDO":
+                if len(history) < 2:
+                    raise ValueError("UNDO with nothing to undo")
+                history.pop(); result["steps"].pop()
+                state = history[-1][1]
+                continue
         except Exception as e:  # syntax or geometry error in AI code
             result["error"] = {"step": step, "line": line, "message": str(e)}
             result["feedback_for_ai"] = (
