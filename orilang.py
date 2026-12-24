@@ -1,0 +1,160 @@
+"""OriLang v0.1 - a small language for origami states and actions.
+
+State: ordered layers of polygons (bottom -> top), each FRONT or BACK.
+Action: fold along a line; the moving part is reflected across the line,
+its side flips, and it lands on top (VALLEY) or underneath (MOUNTAIN).
+"""
+from __future__ import annotations
+import math, re
+from dataclasses import dataclass, field
+
+Pt = tuple[float, float]
+
+def reflect(p: Pt, a: Pt, b: Pt) -> Pt:
+    ax, ay = a; bx, by = b; px, py = p
+    dx, dy = bx - ax, by - ay
+    t = ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy)
+    return (2 * (ax + t * dx) - px, 2 * (ay + t * dy) - py)
+
+def side_of(p: Pt, a: Pt, b: Pt) -> float:
+    return (b[0]-a[0]) * (p[1]-a[1]) - (b[1]-a[1]) * (p[0]-a[0])
+
+def clip(poly: list[Pt], a: Pt, b: Pt, keep_positive: bool) -> list[Pt]:
+    """Sutherland-Hodgman clip against the half-plane of line a->b."""
+    if not poly: return []
+    def inside(p): 
+        s = side_of(p, a, b)
+        return s >= -1e-9 if keep_positive else s <= 1e-9
+    def intersect(p, q):
+        sp, sq = side_of(p, a, b), side_of(q, a, b)
+        t = sp / (sp - sq) if sp != sq else 0.0
+        return (p[0] + t*(q[0]-p[0]), p[1] + t*(q[1]-p[1]))
+    out, prev = [], poly[-1]
+    for cur in poly:
+        if inside(cur):
+            if not inside(prev): out.append(intersect(prev, cur))
+            out.append(cur)
+        elif inside(prev):
+            out.append(intersect(prev, cur))
+        prev = cur
+    # drop consecutive duplicates
+    clean = []
+    for p in out:
+        if not clean or math.dist(p, clean[-1]) > 1e-7: clean.append(p)
+    if len(clean) > 1 and math.dist(clean[0], clean[-1]) <= 1e-7: clean.pop()
+    return clean if len(clean) >= 3 else []
+
+def area(poly: list[Pt]) -> float:
+    return abs(sum(poly[i][0]*poly[(i+1)%len(poly)][1] - poly[(i+1)%len(poly)][0]*poly[i][1]
+                   for i in range(len(poly)))) / 2
+
+@dataclass
+class Layer:
+    poly: list[Pt]
+    side: str = "FRONT"   # FRONT = colored, BACK = white
+
+@dataclass
+class OrigamiState:
+    layers: list[Layer] = field(default_factory=list)  # bottom -> top
+    size: float = 100.0
+
+    @classmethod
+    def paper(cls, size: float = 100.0) -> "OrigamiState":
+        s = size
+        return cls([Layer([(0,0),(s,0),(s,s),(0,s)])], size)
+
+    def fold_line(self, a: Pt, b: Pt, move_positive: bool, kind: str = "VALLEY") -> "OrigamiState":
+        stay, moved = [], []
+        for layer in self.layers:
+            keep = clip(layer.poly, a, b, keep_positive=not move_positive)
+            mv = clip(layer.poly, a, b, keep_positive=move_positive)
+            if keep: stay.append(Layer(keep, layer.side))
+            if mv:
+                flipped = [reflect(p, a, b) for p in mv]
+                moved.append(Layer(flipped, "BACK" if layer.side == "FRONT" else "FRONT"))
+        if not moved or sum(area(l.poly) for l in moved) < 1e-6:
+            raise ValueError(f"fold moves nothing: {a}-{b}")
+        # VALLEY: moved part lands on top (reverse order). MOUNTAIN: underneath.
+        layers = stay + moved[::-1] if kind == "VALLEY" else moved + stay
+        return OrigamiState(layers, self.size)
+
+    def fold_p2p(self, src: Pt, dst: Pt, kind: str = "VALLEY") -> "OrigamiState":
+        mid = ((src[0]+dst[0])/2, (src[1]+dst[1])/2)
+        d = (dst[0]-src[0], dst[1]-src[1])
+        a = (mid[0]-d[1], mid[1]+d[0]); b = (mid[0]+d[1], mid[1]-d[0])
+        return self.fold_line(a, b, move_positive=side_of(src, a, b) > 0, kind=kind)
+
+    def turn_over(self) -> "OrigamiState":
+        s = self.size
+        layers = [Layer([(s-x, y) for x, y in l.poly],
+                        "BACK" if l.side == "FRONT" else "FRONT")
+                  for l in reversed(self.layers)]
+        return OrigamiState(layers, s)
+
+    def rotate(self, deg: float) -> "OrigamiState":
+        c = self.size / 2; r = math.radians(deg)
+        def rot(p):
+            x, y = p[0]-c, p[1]-c
+            return (c + x*math.cos(r) - y*math.sin(r), c + x*math.sin(r) + y*math.cos(r))
+        return OrigamiState([Layer([rot(p) for p in l.poly], l.side) for l in self.layers], self.size)
+
+    def to_orilang(self, step: int) -> str:
+        lines = [f'<STATE step="{step}">']
+        for i, l in enumerate(self.layers):
+            pts = " ".join(f"({x:.1f},{y:.1f})" for x, y in l.poly)
+            lines.append(f"  L{i} SIDE={l.side} Z={i} POLY={pts}")
+        lines.append("</STATE>")
+        return "\n".join(lines)
+
+# ---------- parser ----------
+NUM = r"(-?\d+(?:\.\d+)?)"
+def parse_program(text: str) -> list[tuple[str, tuple]]:
+    cmds = []
+    for raw in text.splitlines():
+        line = raw.split("#")[0].strip()
+        if not line: continue
+        m = re.match(rf"PAPER\s+{NUM}$", line)
+        if m: cmds.append(("PAPER", (float(m.group(1)),))); continue
+        m = re.match(rf"FOLD_LINE\s+\({NUM},{NUM}\)-\({NUM},{NUM}\)\s+MOVE=([+-])\s+TYPE=(VALLEY|MOUNTAIN)$", line)
+        if m:
+            g = m.groups()
+            cmds.append(("FOLD_LINE", ((float(g[0]),float(g[1])),(float(g[2]),float(g[3])), g[4]=="+", g[5]))); continue
+        m = re.match(rf"FOLD_P2P\s+\({NUM},{NUM}\)->\({NUM},{NUM}\)\s+TYPE=(VALLEY|MOUNTAIN)$", line)
+        if m:
+            g = m.groups()
+            cmds.append(("FOLD_P2P", ((float(g[0]),float(g[1])),(float(g[2]),float(g[3])), g[4]))); continue
+        if line == "TURN_OVER": cmds.append(("TURN_OVER", ())); continue
+        m = re.match(rf"ROTATE\s+{NUM}$", line)
+        if m: cmds.append(("ROTATE", (float(m.group(1)),))); continue
+        raise SyntaxError(f"unknown OriLang command: {raw!r}")
+    return cmds
+
+def run(text: str) -> list[tuple[str, OrigamiState]]:
+    """Returns [(command_text, state_after)] starting with PAPER."""
+    state, history = None, []
+    for name, args in parse_program(text):
+        if name == "PAPER": state = OrigamiState.paper(args[0])
+        elif name == "FOLD_LINE": state = state.fold_line(*args)
+        elif name == "FOLD_P2P": state = state.fold_p2p(*args)
+        elif name == "TURN_OVER": state = state.turn_over()
+        elif name == "ROTATE": state = state.rotate(args[0])
+        history.append((name, state))
+    return history
+
+# ---------- SVG renderer ----------
+def render_svg(history: list[tuple[str, OrigamiState]], cols: int = 4, cell: int = 200) -> str:
+    rows = math.ceil(len(history) / cols)
+    parts = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{cols*cell}" height="{rows*cell}" '
+             f'viewBox="0 0 {cols*cell} {rows*cell}" font-family="sans-serif">',
+             f'<rect width="100%" height="100%" fill="#fafafa"/>']
+    for i, (name, st) in enumerate(history):
+        ox, oy = (i % cols) * cell, (i // cols) * cell
+        scale = (cell - 40) / st.size
+        def T(p): return (ox + 20 + p[0]*scale, oy + 30 + (st.size - p[1])*scale)
+        parts.append(f'<text x="{ox+20}" y="{oy+18}" font-size="13">{i}. {name}</text>')
+        for layer in st.layers:
+            pts = " ".join(f"{x:.1f},{y:.1f}" for x, y in map(T, layer.poly))
+            fill = "#87CEEB" if layer.side == "FRONT" else "#FFFFFF"
+            parts.append(f'<polygon points="{pts}" fill="{fill}" stroke="#000" stroke-width="1.2"/>')
+    parts.append("</svg>")
+    return "\n".join(parts)
