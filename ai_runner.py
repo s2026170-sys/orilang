@@ -60,9 +60,9 @@ def run_ai_code(text: str) -> dict:
                 # A real fold line must cut the current shape: some paper
                 # on both sides. Otherwise the whole sheet just teleports.
                 if name == "FOLD_LINE":
-                    a, b, move_pos, kind = args
+                    a, b, move_pos, kind, *_ = args
                 else:
-                    (sx, sy), (dx, dy), kind = args
+                    (sx, sy), (dx, dy), kind, *_ = args
                     if (sx, sy) == (dx, dy):
                         raise ValueError("FOLD_P2P source and destination are identical")
                     mx, my = (sx+dx)/2, (sy+dy)/2

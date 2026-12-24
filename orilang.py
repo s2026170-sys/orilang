@@ -63,9 +63,29 @@ class OrigamiState:
         s = size
         return cls([Layer([(0,0),(s,0),(s,s),(0,s)])], size)
 
-    def fold_line(self, a: Pt, b: Pt, move_positive: bool, kind: str = "VALLEY") -> "OrigamiState":
+    def fold_line(self, a: Pt, b: Pt, move_positive: bool, kind: str = "VALLEY",
+                  layers: str = "ALL", place: str = "AUTO") -> "OrigamiState":
+        # layers: ALL, TOP (topmost layer only), TOP2, BOTTOM, BOTTOM2
+        n = len(self.layers)
+        if layers == "ALL": sel = set(range(n))
+        elif layers.startswith("TOP"): sel = set(range(max(0, n - int(layers[3:] or 1)), n))
+        elif layers.startswith("BOTTOM"): sel = set(range(min(n, int(layers[6:] or 1))))
+        elif layers.startswith("AT"):
+            # LAYERS=AT(x,y): topmost layer containing that point
+            px, py = (float(v) for v in layers[3:-1].split(","))
+            def contains(poly):
+                inside = False
+                for i in range(len(poly)):
+                    x1, y1 = poly[i]; x2, y2 = poly[(i+1) % len(poly)]
+                    if (y1 > py) != (y2 > py) and px < (x2-x1)*(py-y1)/(y2-y1)+x1:
+                        inside = not inside
+                return inside
+            sel = {max(i for i, l in enumerate(self.layers) if contains(l.poly))}
+        else: raise ValueError(f"bad LAYERS={layers}")
         stay, moved = [], []
-        for layer in self.layers:
+        for i, layer in enumerate(self.layers):
+            if i not in sel:
+                stay.append(layer); continue
             keep = clip(layer.poly, a, b, keep_positive=not move_positive)
             mv = clip(layer.poly, a, b, keep_positive=move_positive)
             if keep: stay.append(Layer(keep, layer.side))
@@ -74,15 +94,21 @@ class OrigamiState:
                 moved.append(Layer(flipped, "BACK" if layer.side == "FRONT" else "FRONT"))
         if not moved or sum(area(l.poly) for l in moved) < 1e-6:
             raise ValueError(f"fold moves nothing: {a}-{b}")
-        # VALLEY: moved part lands on top (reverse order). MOUNTAIN: underneath.
-        layers = stay + moved[::-1] if kind == "VALLEY" else moved + stay
+        # VALLEY: moved part lands on top. MOUNTAIN: underneath.
+        # PLACE overrides: TOP / BOTTOM / INSIDE (just under the top staying layer,
+        # i.e. tucked into a pocket - inside reverse fold).
+        if place == "TOP": layers = stay + moved[::-1]
+        elif place == "BOTTOM": layers = moved + stay
+        elif place == "INSIDE": layers = stay[:-1] + moved[::-1] + stay[-1:] if stay else moved
+        elif kind == "VALLEY": layers = stay + moved[::-1]
+        else: layers = moved + stay
         return OrigamiState(layers, self.size)
 
-    def fold_p2p(self, src: Pt, dst: Pt, kind: str = "VALLEY") -> "OrigamiState":
+    def fold_p2p(self, src: Pt, dst: Pt, kind: str = "VALLEY", layers: str = "ALL", place: str = "AUTO") -> "OrigamiState":
         mid = ((src[0]+dst[0])/2, (src[1]+dst[1])/2)
         d = (dst[0]-src[0], dst[1]-src[1])
         a = (mid[0]-d[1], mid[1]+d[0]); b = (mid[0]+d[1], mid[1]-d[0])
-        return self.fold_line(a, b, move_positive=side_of(src, a, b) > 0, kind=kind)
+        return self.fold_line(a, b, move_positive=side_of(src, a, b) > 0, kind=kind, layers=layers, place=place)
 
     def turn_over(self) -> "OrigamiState":
         s = self.size
@@ -115,15 +141,26 @@ def parse_program(text: str) -> list[tuple[str, tuple]]:
         if not line: continue
         m = re.match(rf"PAPER\s+{NUM}$", line)
         if m: cmds.append(("PAPER", (float(m.group(1)),))); continue
-        m = re.match(rf"FOLD_LINE\s+\({NUM},{NUM}\)-\({NUM},{NUM}\)\s+MOVE=([+-])\s+TYPE=(VALLEY|MOUNTAIN)$", line)
+        m = re.match(rf"FOLD_LINE\s+\({NUM},{NUM}\)-\({NUM},{NUM}\)\s+MOVE=([+-])\s+TYPE=(VALLEY|MOUNTAIN)(?:\s+LAYERS=(ALL|TOP\d*|BOTTOM\d*|AT\([\d.]+,[\d.]+\)))?(?:\s+PLACE=(TOP|BOTTOM|INSIDE))?$", line)
         if m:
             g = m.groups()
-            cmds.append(("FOLD_LINE", ((float(g[0]),float(g[1])),(float(g[2]),float(g[3])), g[4]=="+", g[5]))); continue
-        m = re.match(rf"FOLD_P2P\s+\({NUM},{NUM}\)->\({NUM},{NUM}\)\s+TYPE=(VALLEY|MOUNTAIN)$", line)
+            cmds.append(("FOLD_LINE", ((float(g[0]),float(g[1])),(float(g[2]),float(g[3])), g[4]=="+", g[5], g[6] or "ALL", g[7] or "AUTO"))); continue
+        m = re.match(rf"FOLD_P2P\s+\({NUM},{NUM}\)->\({NUM},{NUM}\)\s+TYPE=(VALLEY|MOUNTAIN)(?:\s+LAYERS=(ALL|TOP\d*|BOTTOM\d*|AT\([\d.]+,[\d.]+\)))?(?:\s+PLACE=(TOP|BOTTOM|INSIDE))?$", line)
         if m:
             g = m.groups()
-            cmds.append(("FOLD_P2P", ((float(g[0]),float(g[1])),(float(g[2]),float(g[3])), g[4]))); continue
+            cmds.append(("FOLD_P2P", ((float(g[0]),float(g[1])),(float(g[2]),float(g[3])), g[4], g[5] or "ALL", g[6] or "AUTO"))); continue
         if line == "TURN_OVER": cmds.append(("TURN_OVER", ())); continue
+        # Macros (expanded to primitive folds):
+        # INSIDE_REVERSE (x,y)->(x,y) : fold tip and tuck it inside the pocket
+        m = re.match(rf"INSIDE_REVERSE\s+\({NUM},{NUM}\)->\({NUM},{NUM}\)$", line)
+        if m:
+            g = m.groups()
+            cmds.append(("FOLD_P2P", ((float(g[0]),float(g[1])),(float(g[2]),float(g[3])), "VALLEY", "TOP", "INSIDE"))); continue
+        # OUTSIDE_REVERSE (x,y)->(x,y) : fold tip around the outside
+        m = re.match(rf"OUTSIDE_REVERSE\s+\({NUM},{NUM}\)->\({NUM},{NUM}\)$", line)
+        if m:
+            g = m.groups()
+            cmds.append(("FOLD_P2P", ((float(g[0]),float(g[1])),(float(g[2]),float(g[3])), "MOUNTAIN", "TOP2", "BOTTOM"))); continue
         m = re.match(rf"ROTATE\s+{NUM}$", line)
         if m: cmds.append(("ROTATE", (float(m.group(1)),))); continue
         raise SyntaxError(f"unknown OriLang command: {raw!r}")
