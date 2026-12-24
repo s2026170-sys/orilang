@@ -1,0 +1,12 @@
+# Crane, flat diagram steps (bird base via kite folds + petal lift)
+paper(100);
+fold_p2p((0, 0), (100, 100), VALLEY);
+fold_p2p((100, 0), (0, 100), VALLEY);
+fn kite() {
+    fold_p2p((0, 100), (50, 120.7), VALLEY);
+    fold_p2p((100, 100), (50, 120.7), VALLEY);
+    lift((50, 50), (50, 110), at(50, 60));
+}
+kite();
+inside_reverse((50, 110), (50, 90));
+print("crane faces:", faces());
