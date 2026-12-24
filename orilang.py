@@ -204,8 +204,14 @@ def render_svg(history: list[tuple[str, OrigamiState]], cols: int = 4, cell: int
         name, st = entry[0], entry[1]
         arrow = entry[2] if len(entry) > 2 else None
         ox, oy = (i % cols) * cell, (i // cols) * cell
-        scale = (cell - 40) / st.size
-        def T(p): return (ox + 20 + p[0]*scale, oy + 30 + (st.size - p[1])*scale)
+        # auto-fit: scale/offset from actual paper bounds in this panel
+        allpts = [pt for layer in st.layers for pt in layer.poly]
+        bx0 = min(pt[0] for pt in allpts); bx1 = max(pt[0] for pt in allpts)
+        by0 = min(pt[1] for pt in allpts); by1 = max(pt[1] for pt in allpts)
+        w = max(bx1-bx0, 1e-6); h = max(by1-by0, 1e-6)
+        scale = min((cell-40)/w, (cell-50)/h)
+        def T(p): return (ox + cell/2 + (p[0]-(bx0+bx1)/2)*scale,
+                          oy + cell/2 + 10 - (p[1]-(by0+by1)/2)*scale)
         parts.append(f'<text x="{ox+20}" y="{oy+18}" font-size="13">{i}. {name}</text>')
         # shading: lower layers darker, each layer casts a soft offset shadow
         n = len(st.layers)
