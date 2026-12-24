@@ -99,6 +99,20 @@ class FaceState:
             return {max(cand)}
         raise ValueError(f"bad LAYERS={layers}")
 
+    def split_line(self, a, b, layers="ALL"):
+        """Split faces along a line without moving anything (crease)."""
+        sel = self._select(layers)
+        out = []
+        for i, face in enumerate(self.faces):
+            if i not in sel:
+                out.append(face); continue
+            inv = invert(face.mat)
+            la, lb = apply(inv, a), apply(inv, b)
+            for keep_pos in (True, False):
+                part = clip(face.orig, la, lb, keep_pos)
+                if part: out.append(Face(part, face.mat))
+        return FaceState(out, self.size)
+
     def fold_line(self, a, b, move_positive, kind="VALLEY", layers="ALL", place="AUTO", allow_bend=False):
         sel = self._select(layers)
         # split selected faces by crease (in folded space; preimage in orig)
@@ -161,6 +175,26 @@ class FaceState:
         faces = list(self.faces)
         f = faces.pop(i)
         faces.append(Face(f.orig, compose(refl, f.mat)))
+        return FaceState(faces, self.size)
+
+    def squash_to(self, src_tri, dst_tri):
+        """Squash a pocket flap: top layer triangle src_tri is mapped onto
+        dst_tri (affine). Used when opening+squashing changes the flap
+        shape in a way a single fold cannot express."""
+        cx = sum(p[0] for p in src_tri)/3; cy = sum(p[1] for p in src_tri)/3
+        idx = self._select(f"AT({cx},{cy})")
+        i = max(idx)
+        # affine map src_tri -> dst_tri
+        (x1,y1),(x2,y2),(x3,y3) = src_tri
+        (u1,v1),(u2,v2),(u3,v3) = dst_tri
+        den = (x2-x1)*(y3-y1)-(x3-x1)*(y2-y1)
+        a = ((u2-u1)*(y3-y1)-(u3-u1)*(y2-y1))/den
+        b = ((u3-u1)*(x2-x1)-(u2-u1)*(x3-x1))/den
+        c = ((v2-v1)*(y3-y1)-(v3-v1)*(y2-y1))/den
+        d = ((v3-v1)*(x2-x1)-(v2-v1)*(x3-x1))/den
+        e = u1-a*x1-b*y1; f = v1-c*x1-d*y1
+        faces = list(self.faces); face = faces.pop(i)
+        faces.append(Face(face.orig, compose((a,b,c,d,e,f), face.mat)))
         return FaceState(faces, self.size)
 
     def fold_p2p(self, src, dst, kind="VALLEY", layers="ALL", place="AUTO", allow_bend=False):

@@ -284,7 +284,7 @@ class VM:
             "faces": lambda: len(self.state.faces) if self.state else 0,
             "crimp": self._crimp, "petal": self._petal,
             "squash": self._squash, "sink": self._sink,
-            "rabbit_ear": self._rabbit_ear, "lift": self._lift, "squash_pocket": self._squash_pocket, "precrease": self._precrease,
+            "rabbit_ear": self._rabbit_ear, "lift": self._lift, "squash_pocket": self._squash_pocket, "precrease": self._precrease, "squash_to": self._squash_to, "split_line": self._split_line,
         }
     def _attach_arrow(self, arrow):
         if self.history:
@@ -362,6 +362,14 @@ class VM:
         self.state = self.state.fold_p2p(tuple(src), tuple(dst), "VALLEY",
                                          layers, "TOP", allow_bend=True)
         self._record("PRECREASE")
+    def _squash_to(self, a, b, c, d, e, f):
+        self._attach_arrow((tuple(b), tuple(e), "VALLEY"))
+        self.state = self.state.squash_to(
+            [tuple(a), tuple(b), tuple(c)], [tuple(d), tuple(e), tuple(f)])
+        self._record("SQUASH")
+    def _split_line(self, a, b, layers="ALL"):
+        self.state = self.state.split_line(tuple(a), tuple(b), layers)
+        self._record("CREASE")
     def _undo(self):
         # restore previous state (precrease and unfold)
         if len(self._states) < 2: raise RuntimeError("nothing to undo")
