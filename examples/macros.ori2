@@ -1,0 +1,5 @@
+# Crimp (段折り) on a strip, exact primitive sequence
+paper(100);
+fold_line((0, 50), (100, 50), 1, VALLEY);
+crimp((100, 60), (0, 60), -10);
+print("faces:", faces());
