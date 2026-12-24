@@ -73,6 +73,15 @@ class Parser:
             self.next(); var = self.next()[1]; self.expect("in")
             e = self.parse_expr(); body = self.parse_block()
             return ("for", var, e, body, line)
+        if text == "while":
+            self.next(); cond = self.parse_expr(); body = self.parse_block()
+            return ("while", cond, body, line)
+        if text in ("break", "continue"):
+            self.next(); self.expect(";"); return (text, line)
+        if kind == "name" and self.toks[self.i+1][1] == "=":
+            name = self.next()[1]; self.expect("=")
+            e = self.parse_expr(); self.expect(";")
+            return ("assign", name, e, line)
         if text == "if":
             self.next(); cond = self.parse_expr(); body = self.parse_block()
             other = []
@@ -138,6 +147,7 @@ class Compiler:
     def __init__(self):
         self.code = []          # main chunk
         self.functions = {}     # name -> (params, code)
+        self.loops = []         # stack of (break_patches, continue_target)
     def emit(self, code, op, arg, line): code.append([op, arg, line])
     def compile(self, ast):
         for stmt in ast[1]: self.stmt(self.code, stmt)
@@ -156,6 +166,25 @@ class Compiler:
             self.expr(code, s[1]); self.emit(code, "RETURN", None, s[2])
         elif tag == "expr":
             self.expr(code, s[1]); self.emit(code, "POP", None, s[2])
+        elif tag == "assign":
+            self.expr(code, s[2]); self.emit(code, "STORE", s[1], s[3])
+        elif tag == "while":
+            start = len(code)
+            self.expr(code, s[1])
+            jf = len(code); self.emit(code, "JUMP_IF_FALSE", None, s[3])
+            breaks = []
+            self.loops.append((breaks, start))
+            for st in s[2]: self.stmt(code, st)
+            self.loops.pop()
+            self.emit(code, "JUMP", start, s[3])
+            code[jf][1] = len(code)
+            for b in breaks: code[b][1] = len(code)
+        elif tag == "break":
+            breaks, _ = self.loops[-1]
+            breaks.append(len(code)); self.emit(code, "JUMP", None, s[1])
+        elif tag == "continue":
+            _, target = self.loops[-1]
+            self.emit(code, "JUMP", target, s[1])
         elif tag == "for":
             # for var in expr { body }  -> iterator protocol via FOR_ITER
             self.expr(code, s[2])
@@ -163,9 +192,13 @@ class Compiler:
             loop_start = len(code)
             self.emit(code, "FOR_ITER", None, s[4])   # arg patched to end
             self.emit(code, "STORE", s[1], s[4])
+            breaks = []
+            self.loops.append((breaks, loop_start))
             for st in s[3]: self.stmt(code, st)
+            self.loops.pop()
             self.emit(code, "JUMP", loop_start, s[4])
             code[loop_start][1] = len(code)
+            for b in breaks: code[b][1] = len(code)
         elif tag == "if":
             self.expr(code, s[1])
             jf = len(code); self.emit(code, "JUMP_IF_FALSE", None, s[4])
@@ -292,6 +325,21 @@ class VM:
                 raise RuntimeError(f"line {line}: {e}") from e
         return None
 
+def save_bytecode(bc: dict, path) -> None:
+    """Binary .orib format: magic ORIB, version, JSON payload length, payload."""
+    import json as _json, struct as _st
+    payload = _json.dumps(bc).encode()
+    with open(path, "wb") as f:
+        f.write(b"ORIB"); f.write(_st.pack(">HI", 1, len(payload))); f.write(payload)
+
+def load_bytecode(path) -> dict:
+    import json as _json, struct as _st
+    data = open(path, "rb").read()
+    if data[:4] != b"ORIB": raise ValueError("not an OriLang bytecode file")
+    version, length = _st.unpack(">HI", data[4:10])
+    if version != 1: raise ValueError(f"bytecode version {version} unsupported")
+    return _json.loads(data[10:10+length])
+
 def run_source(src: str) -> VM:
     vm = VM(compile_source(src)); vm.run(); return vm
 
@@ -304,6 +352,10 @@ if __name__ == "__main__":
         for name, (params, body) in bc["functions"].items():
             print(f"fn {name}({params})")
             for i, ins in enumerate(body): print(" ", i, ins)
+    if "--compile" in sys.argv:
+        out_bc = pathlib.Path(sys.argv[1]).with_suffix(".orib")
+        save_bytecode(bc, out_bc); print("bytecode:", out_bc)
+        bc = load_bytecode(out_bc)
     vm = VM(bc); vm.run()
     out = pathlib.Path("output") / (pathlib.Path(sys.argv[1]).stem + "_vm.svg")
     out.write_text(render_svg(vm.history))
