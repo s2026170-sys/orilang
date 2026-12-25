@@ -40,7 +40,7 @@ OUTLINES = [
 EXPECTED_FOOTPRINT = [10000, 7500, 5000, 2500, 1250, 1875, 1875,
                       1250, 1250, 1250, 1553.3009, 1553.3009,
                       1035.5339, 1035.5339, 1035.5339, 1035.5339,
-                      671.9028, 559.2892, 554.7143]
+                      671.9028, 559.2892, 555.4880]
 EXPECTED_FACES = [1, 3, 5, 6, 8, 12, 12, 16, 16, 16, 28, 28, 40,
                   60, 60, 60, 80, 112, 128]
 
@@ -83,17 +83,30 @@ def has_vertex(state, pt):
 assert has_vertex(states[17], (29.7157287525381, 64.32233047033631))
 assert has_vertex(states[17], (70.2842712474619, 64.32233047033631))
 assert not has_vertex(states[18], (29.7157287525381, 64.32233047033631))
-# head tip folds DOWN and OUTWARD (beak pointing down-left, as in
-# the reference step-14 inset), not inward across the body
-head_tip = (21.230728752538102, 55.83733047033631)
+# head: inside-reverse MIDWAY along the neck, not at the tip.
+# The crease crosses the neck axis 14 units from the tip (neck
+# length ~34.5, so about 40% down from the tip, y ~ 52 between
+# tip y=64.3 and base y~34.3); the beak points down/outward.
+head_tip = (25.14112851003502, 44.10705348964423)
 assert has_vertex(states[18], head_tip)
 assert head_tip[1] < 64.32233047033631          # below the neck tip
 assert head_tip[0] < 29.7157287525381           # outward, left of neck
 assert not has_vertex(states[18], (41.7157287525381, 52.32233047033631))
-# panel 18 arrow also points down/outward
+# panel 18 arrow points down/outward and its crease segment lies
+# across the middle of the neck, well away from both tip and base
 arrow = vm.history[17][2][0]
 assert arrow[1][0] < arrow[0][0] and arrow[1][1] < arrow[0][1], arrow
-print("neck/tail up at 18, head reversed down/outward at 19")
+crease_mid = ((arrow[3][0] + arrow[4][0]) / 2,
+              (arrow[3][1] + arrow[4][1]) / 2)
+assert 45 < crease_mid[1] < 58, crease_mid      # midway, not near tip
+assert abs(crease_mid[1] - 52.1) < 1.0, crease_mid
+# head length (tip to crease along the neck) is a substantial
+# fraction of the neck, not a tiny tip fold
+import math
+neck_tip = (29.7157287525381, 64.32233047033631)
+assert math.dist(neck_tip, crease_mid) > 10, crease_mid
+assert head_tip[1] < crease_mid[1]              # beak below the crease
+print("neck/tail up at 18, head reversed midway down the neck at 19")
 
 # deliberately wrong fixtures must be rejected
 try:
