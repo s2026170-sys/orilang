@@ -19,8 +19,8 @@ from validate import (panel_states, poly_area, union_area, validate_arrow,
 
 SRC = pathlib.Path("examples/kabuto.ori2").read_text()
 
-_H = 37.5               # horn crease endpoint coordinate
-_X = 200 / 7            # horn edge crossing the diamond outline
+_H = 100 / 3            # horn crease endpoint (1/3 down outer edge)
+_X = 150 / 7            # horn edge crossing the diamond outline
 OUTLINES = [
     [(0, 0), (100, 0), (100, 100), (0, 100)],        # 1 sheet
     [(0, 0), (100, 0), (0, 100)],                    # 2 triangle
@@ -28,26 +28,27 @@ OUTLINES = [
     [(0, 0), (50, 0), (50, 50), (0, 50)],            # 4 diamond
     [(0, 0), (50, 0), (50, 50), (0, 50)],            # 5 left flap up
     [(0, 0), (50, 0), (50, 50), (0, 50)],            # 6 both flaps up
-    # 7 left horn protrudes past the diamond's upper edge
-    [(0, 0), (50, 0), (50, 50), (_H, 50), (30, 60), (_X, 50), (0, 50)],
-    # 8 both horns
-    [(0, 0), (50, 0), (50, _X), (60, 30), (50, _H), (50, 50),
-     (_H, 50), (30, 60), (_X, 50), (0, 50)],
+    # 7 left horn (whole upper-quarter flap) protrudes past the
+    # diamond's upper edge, tip internal (20,60)
+    [(0, 0), (50, 0), (50, 50), (_H, 50), (20, 60), (_X, 50), (0, 50)],
+    # 8 both horns, tips internal (20,60) and (60,20)
+    [(0, 0), (50, 0), (50, _X), (60, 20), (50, _H), (50, 50),
+     (_H, 50), (20, 60), (_X, 50), (0, 50)],
     # 9 band first fold: outline unchanged (back point still down)
-    [(0, 0), (50, 0), (50, _X), (60, 30), (50, _H), (50, 50),
-     (_H, 50), (30, 60), (_X, 50), (0, 50)],
+    [(0, 0), (50, 0), (50, _X), (60, 20), (50, _H), (50, 50),
+     (_H, 50), (20, 60), (_X, 50), (0, 50)],
     # 10 band done: outline unchanged, back point still down
-    [(0, 0), (50, 0), (50, _X), (60, 30), (50, _H), (50, 50),
-     (_H, 50), (30, 60), (_X, 50), (0, 50)],
+    [(0, 0), (50, 0), (50, _X), (60, 20), (50, _H), (50, 50),
+     (_H, 50), (20, 60), (_X, 50), (0, 50)],
     # 11 tucked: bottom point gone, flat bottom edge (0,50)-(50,0)
-    [(0, 50), (_X, 50), (30, 60), (_H, 50), (50, 50), (50, _H),
-     (60, 30), (50, _X), (50, 0)],
+    [(0, 50), (_X, 50), (20, 60), (_H, 50), (50, 50), (50, _H),
+     (60, 20), (50, _X), (50, 0)],
 ]
 EXPECTED_FOOTPRINT = [10000, 5000, 3750, 2500, 2500, 2500,
-                      2500 + 625 / 14, 2500 + 625 / 7,
-                      2500 + 625 / 7, 2500 + 625 / 7,
-                      1250 + 625 / 7]
-EXPECTED_FACES = [1, 2, 4, 6, 8, 10, 12, 14, 15, 16, 17]
+                      2500 + 1250 / 21, 2500 + 2500 / 21,
+                      2500 + 2500 / 21, 2500 + 2500 / 21,
+                      1250 + 2500 / 21]
+EXPECTED_FACES = [1, 2, 4, 6, 8, 10, 12, 14, 15, 17, 18]
 
 problems = validate_source(SRC, outlines=OUTLINES)
 assert not problems, problems
@@ -110,53 +111,86 @@ assert any(math.dist(p, (0, 0)) < 1e-9 for p in states[8].faces[0].folded)
 print("layer selection OK: front bundles / front band layer only, "
       "back layers stay")
 
-# horns (panel 8): tips at display (+-21.21,-7.07), outside the
-# diamond's upper edges (the lines from (0,0) to (+-35.36,-35.36),
-# i.e. |x| + ... above the edge means y > -|x| on the left/right)
+# horns (panel 8): the whole upper-quarter flaps fold out, tips
+# at display (+-28.28,-14.14) -- big horizontal triangles like
+# the real model, outside the diamond's upper edges, tips wider
+# than the band's top corners (+-26.52) and well above the band
 pts8 = [_disp(p) for f in states[7].faces for p in f.folded]
-for tip in [(-21.213203435596427, -7.0710678118654755),
-            (21.213203435596427, -7.0710678118654755)]:
+for tip in [(-28.284271247461902, -14.142135623730951),
+            (28.284271247461902, -14.142135623730951)]:
     assert any(math.dist(p, tip) < 1e-6 for p in pts8), tip
     assert tip[1] > -abs(tip[0])  # outside the upper slanted edge
-print("horns OK: tips (+-21.21,-7.07) outside the upper edges, above band")
+    assert abs(tip[0]) > 26.51650429449553  # past band top corner
+    assert abs(tip[0]) >= 0.8 * 35.35533905932738 - 1e-9  # near band ends
+# each horn bundle is two 208.3-area faces (not a small tip)
+assert [round(poly_area(f.folded), 1) for f in states[7].faces[-4:]] == \
+    [208.3, 208.3, 208.3, 208.3]
+print("horns OK: tips (+-28.28,-14.14), big triangles past the "
+      "band top corners, above the band")
 
 # final panel: flat bottom at display y=-35.36 (nothing below it),
-# top point (0,0) remains, band top edge at y=-17.68 spanning
-# x=-17.68..17.68, horns still out
+# top point (0,0) remains, band top edge at y=-26.52 spanning
+# x=-26.52..26.52, white centre triangle apex (0,-17.68) standing
+# above the band, horns still out -- three mountains (left horn,
+# centre peak, right horn) over a wide band, as in the photo
 pts11 = [_disp(p) for f in states[10].faces for p in f.folded]
 assert abs(min(p[1] for p in pts11) + 35.35533905932738) < 1e-9
 assert abs(max(p[1] for p in pts11) - 0) < 1e-9
 for pt in [(-35.35533905932738, -35.35533905932738),
            (35.35533905932738, -35.35533905932738),
-           (-17.67766952966369, -17.67766952966369),
-           (17.67766952966369, -17.67766952966369)]:
+           (-26.51650429449553, -26.51650429449553),
+           (26.51650429449553, -26.51650429449553),
+           (0.0, -17.67766952966369),
+           (-28.284271247461902, -14.142135623730951),
+           (28.284271247461902, -14.142135623730951)]:
     assert any(math.dist(p, pt) < 1e-6 for p in pts11), pt
-print("final outline OK: flat bottom y=-35.36, band top y=-17.68, "
-      "width 70.71")
+print("final outline OK: flat bottom y=-35.36, band top y=-26.52, "
+      "white triangle apex y=-17.68, width 70.71")
 
-# layer order at the band centre (display (0,-25), internal
-# (32.5,32.5)): the tucked back point lies INSIDE the pocket --
-# above the body/horn faces, below the front band faces, which
-# are the topmost faces there.  The tucked tip reaches the top
-# point of the diamond (internal (50,50)) inside the stack.
+# colours (photo: blue body/horns, white band + white centre
+# triangle): the sheet starts white side up (BACK), FRONT is the
+# coloured side.  Sample the visible top face at display points.
+assert states[0].faces[0].side == "BACK"
 def _covering(state, pt):
     from engine2 import FaceState
     return [i for i, f in enumerate(state.faces)
             if FaceState._contains(f.folded, pt)]
 
-cover = _covering(states[10], (32.5, 32.5))
-band = cover[-2:]
-tuck = cover[-3]
-assert tuck == 14 and band == [15, 16], cover
+def _top_side(dx, dy):
+    r = math.sqrt(2)
+    pt = (50 + (dx + dy) * r / 2, 50 + (dy - dx) * r / 2)
+    cov = _covering(states[10], pt)
+    assert cov, (dx, dy)
+    return states[10].faces[cov[-1]].side
+
+assert _top_side(0, -6) == "FRONT"      # centre peak: coloured
+assert _top_side(-20, -18) == "FRONT"   # left horn: coloured
+assert _top_side(20, -18) == "FRONT"    # right horn: coloured
+assert _top_side(0, -20) == "BACK"      # white centre triangle
+assert _top_side(0, -30) == "BACK"      # band: white
+assert _top_side(-28, -33) == "BACK"    # band corner: white
+print("colours OK: blue body/horns/peak, white band and centre "
+      "triangle (white side up start)")
+
+# layer order at the band centre (display (0,-30)): the tucked
+# back point lies INSIDE the pocket -- below the white centre
+# triangle and the band faces, which are topmost there.  The
+# tucked tip reaches the top point of the diamond (internal
+# (50,50)) inside the stack, behind the white triangle.
+r = math.sqrt(2)
+cover = _covering(states[10], (50 - 30 * r / 2, 50 - 30 * r / 2))
+assert cover[-4:] == [14, 15, 16, 17], cover
+tuck, white_tri, band = cover[-4], cover[-3], cover[-1]
 assert any(math.dist(p, (50, 50)) < 1e-9
            for p in states[10].faces[tuck].folded)
-# band faces are the front remaining region (orig quadrant x>50,y>50)
-for i in band:
+# band/white-triangle faces are the front remaining region
+# (orig quadrant x<50,y>50, white side up start)
+for i in (white_tri, band):
     cx = sum(p[0] for p in states[10].faces[i].orig) / len(states[10].faces[i].orig)
     cy = sum(p[1] for p in states[10].faces[i].orig) / len(states[10].faces[i].orig)
-    assert cx > 50 and cy > 50, (i, cx, cy)
-print(f"tuck OK: face {tuck} inside pocket under band faces {band} "
-      f"at band centre, tip at top point")
+    assert cx < 50 and cy > 50, (i, cx, cy)
+print(f"tuck OK: face {tuck} inside pocket under white triangle "
+      f"{white_tri} and band {band}, tip at top point")
 
 # renderer: fixed scale, layer edge lines, dashed valley +
 # dash-dot mountain creases, arrowheads
@@ -179,15 +213,15 @@ assert validate_source(WRONG_BAND, outlines=OUTLINES), \
     "all-layers band was accepted"
 # tucking on TOP of the front instead of inside the pocket:
 # layer order at the band centre must differ from the correct one
-WRONG_TUCK = SRC.replace('"UNDER_TOP2"', '"TOP"')
+WRONG_TUCK = SRC.replace('"UNDER_TOP3"', '"TOP"')
 _, vm_wrong = panel_states(WRONG_TUCK)
-cover_wrong = _covering(vm_wrong.state, (32.5, 32.5))
+cover_wrong = _covering(vm_wrong.state, (50 - 30 * r / 2, 50 - 30 * r / 2))
 top_wrong = vm_wrong.state.faces[cover_wrong[-1]]
 cx = sum(p[0] for p in top_wrong.orig) / len(top_wrong.orig)
 cy = sum(p[1] for p in top_wrong.orig) / len(top_wrong.orig)
 # on top at the band centre is now the tucked back point
-# (orig quadrant x<50,y<50), not the front band -- wrong order
-assert cx < 50 and cy < 50, (cx, cy)
+# (orig quadrant x>50,y<50), not the front band -- wrong order
+assert cx > 50 and cy < 50, (cx, cy)
 # a stretched face is rejected
 stretched = [Face([(0, 0), (100, 0), (100, 100), (0, 100)],
                   (1.2, 0, 0, 1, 0, 0))]

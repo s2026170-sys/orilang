@@ -274,6 +274,7 @@ class VM:
         self.globals = {
             "VALLEY": "VALLEY", "MOUNTAIN": "MOUNTAIN",
             "ALL": "ALL", "TOP": "TOP", "BOTTOM": "BOTTOM", "INSIDE": "INSIDE",
+            "FRONT": "FRONT", "BACK": "BACK",
             "range": lambda n: list(range(int(n))),
             "print": lambda *a: print(*a),
             "at": lambda x, y: f"AT({x},{y})",
@@ -299,8 +300,18 @@ class VM:
             if not hasattr(self, "_states"): self._states = []
             self._states.append(self.state)
         self.history.append((name, self.state.to_layers(), arrow))
-    def _paper(self, size=100):
-        self.state = FaceState.paper(float(size)); self._record("PAPER")
+    def _paper(self, size=100, side="FRONT"):
+        """Start a sheet with the FRONT (coloured) side up, or with
+        side=BACK for the white side up (kabuto: white side up, so
+        the finished body is coloured and the band is white).  The
+        sheet is flipped before the first panel is recorded, so the
+        starting orientation is part of panel 1, not an extra step."""
+        if side not in ("FRONT", "BACK"):
+            raise ValueError(f"paper: bad side {side!r} (FRONT or BACK)")
+        self.state = FaceState.paper(float(size))
+        if side == "BACK":
+            self.state = self.state.turn_over()
+        self._record("PAPER")
     def _turn_over(self, rotate_deg=0):
         self.state = self.state.turn_over(float(rotate_deg)); self._record("TURN_OVER")
     def _rotate(self, deg):
