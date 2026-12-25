@@ -19,10 +19,12 @@ annotate_arrow((0, 0), (50, 50), (20.71, 50), (50, 20.71));
 petal_fold((50, 50), (0, 0), (0, 50), (50, 0));
 turn_over(-90);
 petal_fold((50, 50), (0, 0), (0, 50), (50, 0));
-# step 12: fold the LOWER edges to the centre line, front then back.
-# Only the lower split half narrows; the upper thick triangle
-# (wings/body) above the side corners stays wide, as in the
-# reference (upper half = thick triangle, lower half = narrow point).
+# step 12: fold the lower edges to the centre line, front then back.
+# The central part of the upper thick triangle (wings/body) stays
+# wide, but each crease runs past the side-corner line and ends on
+# the upper edge: the upper triangle's lower corners (the small
+# triangles just above the side-corner line) fold in together with
+# the lower point, as in the reference.
 fold_lower_to_center((20.71067811865476, 50), (50, 20.71067811865476), (0, 0), (70.71067811865476, 70.71067811865476), "TOP_HALF");
 turn_over(-90);
 show();
