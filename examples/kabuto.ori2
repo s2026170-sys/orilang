@@ -61,9 +61,9 @@ fold_flap([[(0, 0), (37.5, 37.5)]], (0, 37.5), (37.5, 0), "AT(10, 10):TOP1", "TO
 # the crease stays as the white centre triangle, and the back
 # point does not move yet.
 fold_flap([[(18.75, 18.75), (31.25, 31.25)]], (0, 50), (50, 0), "ORIG_RECT(0, 50, 50, 100)", "TOP", VALLEY);
-# ref 7: tuck the remaining back point up inside the band
-# (mountain fold behind, tip inside the pocket under the band
-# and under the white centre triangle, not on top of the
-# front).  ORIG_RECT(50,0,100,50) is the back remaining region
-# of the sheet.
-fold_flap([[(0, 0), (50, 50)]], (0, 50), (50, 0), "ORIG_RECT(50, 0, 100, 50)", "UNDER_TOP3", MOUNTAIN);
+# ref 7: tuck the remaining back point into the band pocket.
+# tuck_into_pocket names the pocket (the top 3 faces over the
+# band centre: band + white centre triangle) instead of a magic
+# stack depth; the engine checks the tip lands hidden under
+# those faces and the arrow stops at the pocket mouth.
+tuck_into_pocket((0, 0), (50, 50), (0, 50), (50, 0), "ORIG_RECT(50, 0, 100, 50)", "AT(31.25,31.25):TOP3");
