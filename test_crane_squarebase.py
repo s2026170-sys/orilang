@@ -42,14 +42,18 @@ OUTLINES = [
     # 12c back flaps to centre: narrower kite
     [(0, 0), (32.355211543, 13.401967434), (70.308361424, 69.739399698), (_T, _T),
      (69.739399698, 70.308361424), (13.401967434, 32.355211543)],
-    # 13 inside-reverse neck/tail point layers only: wing layers keep
-    # the long lower point, outline unchanged
-    [(0, 0), (32.355211543, 13.401967434), (70.308361424, 69.739399698), (_T, _T),
-     (69.739399698, 70.308361424), (13.401967434, 32.355211543)],
+    # 13 inside-reverse neck/tail: the two middle point layers split
+    # diagonally outward/up, tips sticking out past the wing outline;
+    # wing layers keep the long lower point
+    [(0, 0), (32.355211543, 13.401967434), (34.998325124, 17.325389674),
+     (45.961940777, 24.748737342), (40.683876050, 25.764988000),
+     (70.308361424, 69.739399698), (_T, _T), (69.739399698, 70.308361424),
+     (25.764988000, 40.683876050), (24.748737342, 45.961940777),
+     (17.325389674, 34.998325124), (13.401967434, 32.355211543)],
 ]
 EXPECTED_FOOTPRINT = [10000, 5000, 2500, 3750, 3750, 2500,
                       2500, 2500, 3106.601717798, 3106.601717798, 2071.067811865,
-                      2071.067811865, 2071.067811865, 1354.394329374, 1354.394329374]
+                      2071.067811865, 2071.067811865, 1354.394329374, 1404.717020542]
 EXPECTED_FACES = [1, 2, 4, 6, 6, 8, 8, 8, 14, 14, 20, 28, 28, 40, 44]
 
 problems = validate_source(SRC, outlines=OUTLINES)
@@ -135,4 +139,9 @@ assert svg.count("<polygon") == (sum(EXPECTED_FACES)
                                  + sum(f-1 for f in EXPECTED_FACES)
                                  + n_arrows + n_turn), svg.count("<polygon")
 assert 'stroke-dasharray="6,4"' in svg  # valley creases dashed
+from crane_labels import panel_label
+labels = [panel_label(i) for i in range(15)]
+assert len(set(labels)) == 15, labels
+assert [int(l.split(".")[0]) for l in labels] == list(range(1, 16)), labels
+print("panel labels unique, auto-numbered 1-15:", labels[-4:])
 print("all crane tests passed (steps 1-13)")

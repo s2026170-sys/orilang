@@ -10,28 +10,10 @@ import pathlib
 import sys
 
 from compiler import run_source
+from crane_labels import LABELS, panel_label
 from orilang import render_svg
 from test_crane_squarebase import OUTLINES
 from validate import validate_source
-
-LABELS = [
-    "1. fold in half",
-    "2. fold in half",
-    "3. open pocket, squash",
-    "4. first squash done",
-    "5. turn over, squash other",
-    "6. square base done",
-    "7. kite precrease, unfold",
-    "8. lift point, make pocket",
-    "9. squash pocket (petal)",
-    "10. turn over",
-    "11. petal other side: bird base",
-    "12. front flaps to centre",
-    "12. turn over",
-    "12. back flaps to centre",
-    "13. inside reverse points",
-]
-
 
 def main():
     out = pathlib.Path(sys.argv[1] if len(sys.argv) > 1
@@ -45,7 +27,7 @@ def main():
         sys.exit(1)
     vm = run_source(src)
     svg = render_svg(vm.history, cols=3, cell=240, rotate_deg=45,
-                     labels=LABELS)
+                     labels=[panel_label(i) for i in range(len(LABELS))])
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(svg)
     print(f"wrote {out} (validator: OK, fixed scale, +45deg display)")
@@ -76,7 +58,7 @@ def main():
             return (ox + cell / 2 + (p[0] - cx) * scale,
                     oy + cell / 2 + 14 - (p[1] - cy) * scale)
 
-        dr.text((ox + 14, oy + 10), LABELS[idx], fill=(0, 0, 0))
+        dr.text((ox + 14, oy + 10), panel_label(idx), fill=(0, 0, 0))
         n = len(state.layers)
         for i, layer in enumerate(state.layers):
             depth = i / max(1, n - 1)

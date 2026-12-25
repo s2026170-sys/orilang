@@ -199,7 +199,7 @@ def validate_state(faces, paper_area=10000.0, outline=None):
     return problems
 
 
-def validate_arrow(arrow, faces):
+def validate_arrow(arrow, faces, next_faces=None):
     """Arrow is (src, dst, kind) with crease = perpendicular bisector,
     or (src, dst, kind, crease_a, crease_b) with an explicit crease
     segment; a panel may carry a list of arrows."""
@@ -208,13 +208,17 @@ def validate_arrow(arrow, faces):
     if isinstance(arrow, list):
         problems = []
         for a in arrow:
-            problems += validate_arrow(a, faces)
+            problems += validate_arrow(a, faces, next_faces)
         return problems
     src, dst, _kind = arrow[0], arrow[1], arrow[2]
     problems = []
-    for label, pt in (("arrow tail", src), ("arrow head", dst)):
-        if not point_on_paper(pt, faces):
-            problems.append(f"{label} ({pt[0]:.2f},{pt[1]:.2f}) is outside the paper")
+    if not point_on_paper(src, faces):
+        problems.append(f"arrow tail ({src[0]:.2f},{src[1]:.2f}) is outside the paper")
+    # the head must land on paper: either already there, or on the
+    # paper of the next panel (a point folded out beyond the outline)
+    if not (point_on_paper(dst, faces)
+            or (next_faces and point_on_paper(dst, next_faces))):
+        problems.append(f"arrow head ({dst[0]:.2f},{dst[1]:.2f}) is outside the paper")
     if len(arrow) >= 5:
         for label, pt in (("crease end", arrow[3]), ("crease end", arrow[4])):
             if not point_on_paper(pt, faces):
@@ -247,7 +251,8 @@ def validate_source(src, paper_area=10000.0, outlines=None):
         for p in validate_state(state.faces, paper_area, outline):
             problems.append(f"panel {step + 1}: {p}")
         if step < len(vm.history):
-            for p in validate_arrow(vm.history[step][2], state.faces):
+            nxt = states[step + 1].faces if step + 1 < len(states) else None
+            for p in validate_arrow(vm.history[step][2], state.faces, nxt):
                 problems.append(f"panel {step + 1}: {p}")
     return problems
 

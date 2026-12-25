@@ -425,10 +425,14 @@ class VM:
     def _reverse_point(self, src, dst, skip=0, take=8):
         """Reference step 13: inside-reverse only the neck/tail point
         layers (skip/take select them in the stack at src); the wing
-        layers sharing the point stay, keeping the long lower point."""
-        src, dst = tuple(src), tuple(dst)
-        self._attach_arrow((src, dst, "VALLEY"))
-        self.state = self.state.reverse_point(src, dst, int(skip), int(take))
+        layers sharing the point stay, keeping the long lower point.
+        dst may be a list of destinations: each takes `take` layers,
+        so the two points split diagonally outward (neck and tail)."""
+        src = tuple(src)
+        dsts = [tuple(d) for d in dst] if isinstance(dst, list) else [tuple(dst)]
+        for d in dsts:
+            self._attach_arrow((src, d, "VALLEY"))
+            self.state = self.state.reverse_point(src, d, int(skip), int(take))
         self._record("INSIDE_REVERSE_POINTS")
     def _undo(self):
         # restore previous state (precrease and unfold)
