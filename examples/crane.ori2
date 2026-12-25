@@ -19,13 +19,18 @@ annotate_arrow((0, 0), (50, 50), (20.71, 50), (50, 20.71));
 petal_fold((50, 50), (0, 0), (0, 50), (50, 0));
 turn_over(-90);
 petal_fold((50, 50), (0, 0), (0, 50), (50, 0));
-fold_to_center((20.71067811865476, 50), (50, 20.71067811865476), (32.5, 32.5), "TOP10");
+# step 12: fold the LOWER edges to the centre line, front then back.
+# Only the lower split half narrows; the upper thick triangle
+# (wings/body) above the side corners stays wide, as in the
+# reference (upper half = thick triangle, lower half = narrow point).
+fold_lower_to_center((20.71067811865476, 50), (50, 20.71067811865476), (0, 0), (70.71067811865476, 70.71067811865476), "TOP_HALF");
 turn_over(-90);
 show();
-fold_to_center((20.71067811865476, 50), (50, 20.71067811865476), (32.5, 32.5), "TOP18");
+fold_lower_to_center((20.71067811865476, 50), (50, 20.71067811865476), (0, 0), (70.71067811865476, 70.71067811865476), "ALL");
 # neck/tail: ALL layers of the lower point split left/right and
 # inside-reverse diagonally up/out (display: tips at (+-32, +10)
 # relative to centre, i.e. up 80.7 / sideways 32 from the lower
 # point), tucked inside the wing stack.  The downward legs vanish;
-# the body triangle remains with neck/tail sticking out sideways-up.
+# the thick upper body triangle remains, with thin neck/tail
+# sticking out sideways-up on both sides (thick centre, thin sides).
 reverse_points((0, 0), [(34.44365081389596, 79.698484809835), (79.698484809835, 34.44365081389596)]);
