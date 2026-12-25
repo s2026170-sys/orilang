@@ -1,5 +1,5 @@
-# Crane, reference steps 1-11 (square base + petal folds = bird base).
-# Steps 12-15 NOT done.
+# Crane, reference steps 1-13 (square base + petal + narrow + inside reverse).
+# Steps 14-15 (head reverse, 3D shaping) out of scope per user.
 # Internal coordinates are the sheet's own (0..100); the renderer rotates
 # every panel by +45 degrees for display, so panel 1 is the reference
 # diamond, panel 2 the point-down triangle, etc. One fixed scale.
@@ -19,3 +19,5 @@ annotate_arrow((0, 0), (50, 50), (20.71, 50), (50, 20.71));
 petal_fold((50, 50), (0, 0), (0, 50), (50, 0));
 turn_over(-90);
 petal_fold((50, 50), (0, 0), (0, 50), (50, 0));
+fold_to_center((20.71067811865476, 50), (50, 20.71067811865476), (32.5, 32.5));
+reverse_point((0, 0), (35.35533905932738, 35.35533905932738));
