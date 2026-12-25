@@ -82,4 +82,16 @@ assert vm.history[-1][0] == "CRIMP"
 expect_error("paper(100); crimp((0,50),(100,50),0);", "non-zero")
 print("crimp OK: one panel, offset checked")
 
+# selector counts: 0 / negative / TOP_HALF-as-layer-selector are
+# named errors, never slice accidents (front_at(pt,0) used to
+# select ALL layers via cand[-0:])
+expect_error("paper(100); fold_flap([[(100,100),(0,0)]],(0,100),"
+             "(100,0),front_at((50,50),0),\"TOP\",VALLEY);",
+             "count must be >= 1")
+expect_error("paper(100); fold_p2p((100,100),(0,0),VALLEY,\"TOP0\");",
+             "count must be >= 1")
+expect_error("paper(100); fold_p2p((100,100),(0,0),VALLEY,\"TOP_HALF\");",
+             "only valid for open_pocket_squash")
+print("selector count validation OK")
+
 print("all language tests passed")

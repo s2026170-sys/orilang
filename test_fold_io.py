@@ -16,7 +16,7 @@ from fold_io import (crease_pattern_to_state, fold_to_crease_pattern,
                      fold_to_state, read_fold, read_fold_state,
                      state_to_crease_pattern, state_to_fold, write_fold)
 
-MODELS = ["crane", "kabuto", "crane_kohaku"]
+MODELS = ["crane", "kabuto", "crane_kohaku", "balloon"]
 
 
 def final_state(name):
@@ -149,14 +149,37 @@ for name in MODELS:
         assert max(abs(a - b) for a, b in zip(want, got)) < 1e-6, name
     print(f"{name}: crease-pattern-only reconstruction OK "
           "(transforms match up to rigid motion)")
-# 風船は曲がったヒンジ（口角差し込み）があるため、山谷だけでは
-# 閉路で変換が食い違いエラーになる
+# 風船も山谷だけから再構成できる（旧・曲がったヒンジは
+# 不完全な差し込み束が原因で、束を2層に直して消えた。
+# SPEC section 20）
+
+
+# Woven pair: standard faceOrders must OMIT the pair (unknown),
+# never assert one direction globally or both directions on a
+# tie; exact regions round-trip via the extension.  A non-rigid
+# extension transform is rejected.
+from engine2 import Face, FaceState
+from layer_order import LayerRelation
+_woven = FaceState(
+    [Face([(0, 0), (50, 0), (50, 100), (0, 100)]),
+     Face([(50, 0), (100, 0), (100, 100), (50, 100)],
+          (-1, 0, 0, 1, 100, 0))],
+    100,
+    layer_relations=(
+        LayerRelation(0, 1, ((0, 0), (50, 0), (50, 50), (0, 50))),
+        LayerRelation(1, 0, ((0, 50), (50, 50), (50, 100), (0, 100)))))
+_fold = state_to_fold(_woven)
+assert _fold["faceOrders"] == [], _fold["faceOrders"]
+_back = fold_to_state(_fold)
+assert _back.topmost_at((25, 25)) == 0
+assert _back.topmost_at((25, 75)) == 1
+_fold["orilang:face_transforms"][0] = [2, 0, 0, 1, 0, 0]
 try:
-    crease_pattern_to_state(
-        state_to_crease_pattern(final_state("balloon")))
-    raise AssertionError("balloon CP-only should fail (bent hinge)")
+    fold_to_state(_fold)
+    raise AssertionError("non-rigid transform accepted")
 except ValueError as e:
-    print("balloon: CP-only correctly rejected:", e)
+    assert "not rigid" in str(e), e
+print("woven faceOrders omitted; extension exact; non-rigid rejected")
 
 # 不正な FOLD フィクスチャは弾く
 bad_fixtures = [

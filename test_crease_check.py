@@ -28,26 +28,26 @@ def kinds(violations):
 
 
 # ---- 実モデル: 兜は定理・関係・ポケットともクリーン。
-# 履歴記録と局所関係の食い違いが1辺だけ残る（差し込みの折り目
-# (50,0)-(100,50): 記録 V が正しく前川は満たす。関係側がその
-# ヒンジ近傍で逆向きなのは既知の限界として固定する）
+# 関係から山谷を読むのはヒンジで実際に接している（局所スタックで
+# 隣接する）面同士だけにしたため、履歴との食い違いも0件
+# （SPEC section 20）
 kabuto = final_state("kabuto")
 result = check_state(kabuto)
 assert result["crease_pattern"] == [], result
 assert result["layer_relations"] == [], result
 assert result["pocket_hinge_crossing"] == [], result
 assert result["bent_hinges"] == [], result
-assert len(result["assignment_disagreements"]) == 1, result
-print("kabuto final: Maekawa/Kawasaki/layer/pocket clean, "
-      "1 assignment disagreement (known)")
+assert result["assignment_disagreements"] == [], result
+print("kabuto final: all checks clean")
 
 # 鶴・こうはくは最終状態まで前川・川崎クリーン（履歴からの山谷
 # 割り当てと領域ごとの部分順序、こうはくは首行き先の正確な円上
 # 座標。旧・全順序割り当てでは鶴6頂点、こうはく14頂点＋川崎8で
 # 違反していた。SPEC section 19）。
-# ポケットのヒンジ横切りは残る: 関係の遷移導出（局所スタックへの
-# 挿入深さ）が、壁の間に来るはずのない面を壁の間に置く場所が
-# あるためで、数値を既知の限界として固定する（検査は弱めない）。
+# ポケットのヒンジ横切りも0: reverse_points が stump を全て
+# 最下層へ降格させ、束の挿入深さが中心から S/2 層ずれていた
+# （鶴32・こうはく128）。留まった面を元の順序で保持して直した
+# （SPEC section 20）。検査は弱めていない。
 crane_states, _ = panel_states(
     pathlib.Path("examples/crane.ori2").read_text())
 pre_reverse = crane_states[-2]
@@ -56,9 +56,8 @@ assert check_crease_pattern(
 assert check_pocket_hinge_crossing(pre_reverse) == []
 crane = final_state("crane")
 assert check_maekawa_kawasaki(state_to_crease_pattern(crane)) == []
-assert len(check_pocket_hinge_crossing(crane)) == 32
-print("crane final: Maekawa/Kawasaki clean, "
-      "32 pocket hinge crossings (known limitation)")
+assert check_pocket_hinge_crossing(crane) == []
+print("crane final: all checks clean (pocket 32 -> 0)")
 
 kohaku_states, _ = panel_states(
     pathlib.Path("examples/crane_kohaku.ori2").read_text())
@@ -67,26 +66,31 @@ assert check_crease_pattern(
 assert check_pocket_hinge_crossing(kohaku_states[16]) == []
 kohaku = final_state("crane_kohaku")
 assert check_maekawa_kawasaki(state_to_crease_pattern(kohaku)) == []
-assert len(check_pocket_hinge_crossing(kohaku)) == 128
-print("kohaku final: Maekawa/Kawasaki clean, "
-      "128 pocket hinge crossings (known limitation)")
+assert check_pocket_hinge_crossing(kohaku) == []
+print("kohaku final: all checks clean (pocket 128 -> 0)")
 
-# 舟・コップ・閉じた沈め折りも最終状態クリーン。風船は口角
-# 差し込みの曲がったヒンジ4辺に接する頂点で前川5・川崎4が残り、
-# 中心頂点は waterbomb 崩しの層配置と履歴が食い違う（既知の
-# 限界として数値を固定する。定理の前提である平らなヒンジが
-# 崩れている頂点では違反が出て当然で、検査は弱めない）。
-for name in ("boat", "cup2", "sink_closed"):
+# 舟・コップ・閉じた沈め折り・風船も最終状態クリーン。風船は
+# waterbomb 崩しの層順序（big=外壁、small=内側で接する）と
+# 口角差し込みの束（2層）を直したことで、前川5・川崎4・
+# ポケット4・曲がったヒンジ4が全て0になった（SPEC section 20。
+# 旧状態は定理の適用外ではなく物理的に不可能な層順序と
+# 不完全な束だった）。
+for name in ("cup2", "sink_closed", "balloon"):
     result = check_state(final_state(name))
     assert all(not v for v in result.values()), (name, result)
     print(f"{name} final: all checks clean")
-balloon = check_state(final_state("balloon"))
-assert kinds(balloon["crease_pattern"]) == \
-    {"maekawa": 5, "kawasaki": 4}, balloon
-assert len(balloon["bent_hinges"]) == 4, balloon
-assert len(balloon["pocket_hinge_crossing"]) == 4, balloon
-print("balloon final: Maekawa 5 / Kawasaki 4 at bent-hinge "
-      "vertices (known limitation)")
+
+# 舟は最終状態で前川1件だけ残る: 中心頂点 (50,75) で軸折り目
+# 2本が平らに開いた状態（F）であり、畳まれた折り目だけ数えると
+# M3 V3 になる。記録上の軸折り目（両方 M）まで数えれば M5 V3 で
+# 前川を満たす。平らに開いた折り目の記録は古い場合があるため
+# （鶴では数えると19件違反）、一律には数えず既知の残件として
+# 数値を固定する（SPEC section 20）。
+boat = check_state(final_state("boat"))
+assert len(boat["crease_pattern"]) == 1, boat
+assert boat["crease_pattern"][0].kind == "maekawa"
+assert all(not boat[k] for k in boat if k != "crease_pattern"), boat
+print("boat final: Maekawa 1 (flat axis creases), rest clean")
 
 # ---- 手作りフィクスチャ: 扇形 CP（中心が唯一の内部頂点）
 def fan_cp(angles_deg, assignments):

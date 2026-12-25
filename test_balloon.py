@@ -5,6 +5,8 @@ Run: python3 test_balloon.py
 import pathlib
 
 from compiler import run_source
+from crease_check import check_state
+from fold_io import state_to_crease_pattern
 from validate import validate_source
 
 SQUARE = [(0, 0), (100, 0), (100, 100), (0, 100)]
@@ -119,6 +121,57 @@ def main():
         prefix + "tuck_into_pocket((50,50),(50,30),(37.5,40),"
         "(50,40), front_at((45,45),1), front_at((42,25),4));",
         "not a corner of the pocket", "tuck tip stops short of corner")
+
+    # Incomplete tuck bundle (1 layer of the 2-layer flap) is
+    # rejected: the attached layer staying behind would put one
+    # physical point in two places (bent hinge, gap = segment
+    # length).  This was the old balloon program.
+    expect_error(src.replace("front_at((45,45),2)",
+                             "front_at((45,45),1)"),
+                 "incomplete", "1-layer tuck bundle")
+    # Waterbomb collapse layer order, all four combinations of
+    # starting side x diagonal kind: big triangles are the outer
+    # walls, small triangles meet inside, centre assignment is
+    # diagonal kind x4 + midline kind x2, and every check is
+    # clean (SPEC section 20).
+    for start in ("paper(100);", "paper(100, BACK);"):
+        for diag, mid in (("VALLEY", "MOUNTAIN"),
+                          ("MOUNTAIN", "VALLEY")):
+            prog = (start
+                    + f"precrease((0,0),(100,100),{diag});"
+                    + f"precrease((100,0),(0,100),{diag});"
+                    + f"precrease((0,100),(0,0),{mid});"
+                    + "collapse_waterbomb((50,50),(0,0),(100,0));")
+            state = run_source(prog).state
+            result = check_state(state)
+            assert all(not v for v in result.values()), \
+                (start, diag, result)
+            cp = state_to_crease_pattern(state)
+            from collections import Counter
+            counts = Counter(cp.assignments)
+            assert counts["M"] + counts["V"] == 6, counts
+            assert abs(counts["M"] - counts["V"]) == 2, counts
+            # left-half stack: big, small, small, big (areas
+            # 2500, 1250, 1250, 2500 bottom -> top)
+            stack = state.stack_at((25, 10))
+            areas = [abs(sum(
+                state.faces[i].folded[k][0]
+                * state.faces[i].folded[(k + 1) % 3][1]
+                - state.faces[i].folded[(k + 1) % 3][0]
+                * state.faces[i].folded[k][1]
+                for k in range(3))) / 2 for i in stack]
+            assert areas == [2500.0, 1250.0, 1250.0, 2500.0], \
+                (start, diag, areas)
+    print("waterbomb collapse: 4 combinations clean, "
+          "big-small-small-big stack")
+    # All 19 balloon panels clean under every check.
+    from validate import panel_states
+    states, _ = panel_states(src)
+    for i, state in enumerate(states):
+        result = check_state(state)
+        assert all(not v for v in result.values()), (i + 1, result)
+    print("balloon: all 19 panels clean "
+          "(Maekawa/Kawasaki/pocket/bent/disagreement)")
 
     # Side fold with only the top layer passes the plain
     # validator but leaves inside layers sticking out; the

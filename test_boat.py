@@ -62,7 +62,7 @@ def main():
 
     lines = [l for l in src.splitlines()
              if l.strip() and not l.strip().startswith("#")]
-    hat = "\n".join(lines[:8]) + "\n"
+    hat = "\n".join(lines[:7]) + "\n"
     # Wrong pocket geometry: apex not at right-isosceles apex.
     expect_error(
         hat + "open_pocket_squash((50,70),(0,25),(100,25),"
@@ -78,6 +78,22 @@ def main():
         hat + "open_pocket_squash((50,75),(0,25),(90,25),"
         "orig_rect(0,75,100,150));",
         "right-isosceles", "squash with non-vertex corner")
+
+    # Wrong wall identity: the far sheet half (the old program)
+    # and stack halves are half-area but not pocket walls --
+    # exact hinge coincidence + front seed reject them.  Before
+    # these checks 44/44 half-area subsets were accepted.  The
+    # right-side bundle is the mirror squash and stays valid.
+    for wall, needle in (
+            ("orig_rect(0,75,100,150)", "not a pocket wall"),
+            ('"TOP_HALF"', "not a pocket wall"),
+            ('"BOTTOM_HALF"', "not the front wall")):
+        expect_error(
+            hat + "open_pocket_squash((50,75),(0,25),(100,25),"
+            + wall + ");", needle, f"squash with wall {wall}")
+    run_source(hat + "open_pocket_squash((50,75),(0,25),(100,25),"
+               "front_at((75,40),4));")
+    print("wrong-wall fixtures rejected; mirror wall accepted")
 
     # collapse_pocket remains preliminary-base specific; it
     # cannot squash a hat pocket (that is open_pocket_squash).

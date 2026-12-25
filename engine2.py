@@ -595,7 +595,8 @@ class FaceState:
                 else:
                     relations.append(LayerRelation(j, i, tuple(inter)))
         auto = self._auto_record_creases(
-            faces, new_polys, relations, pair_overlap, new_creases)
+            faces, new_polys, relations, pair_overlap, new_creases,
+            stayed=stayed)
         return tuple(relations), auto
 
     def _moved_staying_relations(self, faces, new_polys, ancestor,
@@ -743,7 +744,7 @@ class FaceState:
         return out
 
     def _auto_record_creases(self, faces, new_polys, relations,
-                             pair_overlap, new_creases):
+                             pair_overlap, new_creases, stayed=None):
         explicit = (new_creases[len(self.creases):]
                     if new_creases[:len(self.creases)] == self.creases
                     else ())
@@ -763,6 +764,14 @@ class FaceState:
         auto = []
         recorded = list(new_creases)
         for i, j in sorted(candidates):
+            if stayed is not None and stayed[i] and stayed[j]:
+                # Neither face moved in this operation, so their
+                # hinge cannot have flipped; recording a kind
+                # guessed from derived relations here overwrites
+                # correct history (kohaku head step flipped the
+                # neck creases and broke Maekawa).  A genuine
+                # disagreement is reported by fold_io instead.
+                continue
             inter = pair_overlap.get((i, j))
             if not inter:
                 continue        # flat or disjoint: no folded hinge
@@ -783,10 +792,9 @@ class FaceState:
                 continue        # flat hinge (or centroid on edge)
             cen = _centroid(inter)
             hmid = ((p[0] + q[0]) / 2, (p[1] + q[1]) / 2)
-            above = _above_at(
-                relations, i, j,
-                (hmid[0] + 0.01 * (cen[0] - hmid[0]),
-                 hmid[1] + 0.01 * (cen[1] - hmid[1])))
+            sample = (hmid[0] + 0.01 * (cen[0] - hmid[0]),
+                      hmid[1] + 0.01 * (cen[1] - hmid[1]))
+            above = _above_at(relations, i, j, sample)
             upper = j if above is None else (i if above else j)
             kind = ("VALLEY" if faces[upper].side == "BACK"
                     else "MOUNTAIN")
@@ -819,12 +827,17 @@ class FaceState:
         if isinstance(layers, tuple):
             return self._select_layers(layers)
         if layers == "ALL": return set(range(n))
+        if layers in ("TOP_HALF", "BOTTOM_HALF"):
+            raise ValueError(f"{layers} is only valid for "
+                             "open_pocket_squash, not a layer selector")
         if layers.startswith("TOP"):
             k = int(layers[3:] or 1)
+            if k < 1: raise ValueError(f"TOP{k}: count must be >= 1")
             if k > n: raise ValueError(f"TOP{k}: only {n} faces in the stack")
             return set(range(n-k, n))
         if layers.startswith("BOTTOM"):
             k = int(layers[6:] or 1)
+            if k < 1: raise ValueError(f"BOTTOM{k}: count must be >= 1")
             if k > n: raise ValueError(f"BOTTOM{k}: only {n} faces in the stack")
             return set(range(k))
         if layers.startswith("AT"):
@@ -923,6 +936,8 @@ class FaceState:
                 # (partial order), not by global list position:
                 # in a woven state the list order at this point
                 # can be the reverse of the physical order
+                if n < 1:
+                    raise ValueError(f"{kind.lower()}: count must be >= 1, got {n}")
                 cand = self.stack_at(pt)
                 if not cand: raise ValueError(f"no layer at {pt}")
                 if n > len(cand):
@@ -934,8 +949,20 @@ class FaceState:
                 for i, f in enumerate(self.faces):
                     cx = sum(p[0] for p in f.orig) / len(f.orig)
                     cy = sum(p[1] for p in f.orig) / len(f.orig)
-                    if self._contains(poly, (cx, cy)):
+                    if not self._contains(poly, (cx, cy)):
+                        continue
+                    inside = [self._contains(poly, v) for v in f.orig]
+                    if all(inside):
                         sel.add(i)
+                    else:
+                        # centroid selection could silently take a
+                        # face mostly outside the named region;
+                        # exact region identity requires the face
+                        # to be split along the region boundary
+                        raise ValueError(
+                            "orig_region: a face crosses the region "
+                            "boundary; split it along the boundary "
+                            "first (exact sheet-region identity)")
                 if not sel:
                     raise ValueError("orig_region: no face in that sheet region")
                 return sel
@@ -953,17 +980,26 @@ class FaceState:
                 raise ValueError(f"fold_selected: no layer at {pt}")
             if rest.startswith("TOP"):
                 n = int(rest[3:] or 1)
+                if n < 1: raise ValueError("fold_selected: count must be >= 1")
                 if n > len(cand):
                     raise ValueError(f"fold_selected: only {len(cand)} layers at {pt}")
                 return set(cand[-n:])
             if rest.startswith("BOTTOM"):
                 n = int(rest[6:] or 1)
+                if n < 1: raise ValueError("fold_selected: count must be >= 1")
                 if n > len(cand):
                     raise ValueError(f"fold_selected: only {len(cand)} layers at {pt}")
                 return set(cand[:n])
             raise ValueError(f"fold_selected: bad layer spec {layers!r}")
         if layers.startswith("ORIG_RECT(") and layers.endswith(")"):
             x1, y1, x2, y2 = (float(v) for v in layers[10:-1].split(","))
+            # centroid selection: faces are not in general split
+            # along the rectangle boundary (kabuto quadrant), so
+            # exact containment would reject valid programs.
+            # The selection is a naming device only; operations
+            # validate the named set physically (tear / exact
+            # hinge / wall-seed checks), which is what rejects
+            # a wrong region (see open_pocket_squash).
             sel = set()
             for i, f in enumerate(self.faces):
                 cx = sum(p[0] for p in f.orig) / len(f.orig)
@@ -1426,6 +1462,34 @@ class FaceState:
                 max(tucked_idx) > min(pocket_idx):
             fail("pocket wall does not cover the tucked piece "
                  "after insertion")
+        # The tucked bundle must be complete: if a layer attached
+        # to the tucked piece stayed behind, their shared edge
+        # lands in two places (a bent hinge whose gap is the
+        # segment length) and one physical point sits in two
+        # places at once.  Balloon with a 1-layer bundle did
+        # exactly this; the flap is 2 layers.  Mouth-corner tuck
+        # only: bent hinges elsewhere are legitimate pocket
+        # openings (boat), here the tip locks flat under the wall.
+        for i in tucked_idx:
+            for j, other in enumerate(state.faces):
+                if j == i:
+                    continue
+                seg = shared_edge(state.faces[i], other)
+                if seg is None:
+                    continue
+                p = [apply(state.faces[i].mat, seg[0]),
+                     apply(state.faces[i].mat, seg[1])]
+                q = [apply(other.mat, seg[0]),
+                     apply(other.mat, seg[1])]
+                gap = min(max(math.dist(p[0], q[0]),
+                              math.dist(p[1], q[1])),
+                          max(math.dist(p[0], q[1]),
+                              math.dist(p[1], q[0])))
+                if gap > 1e-6:
+                    fail("tucked bundle is incomplete: a layer "
+                         "attached to the tucked piece stayed "
+                         f"behind (shared edge lands {gap:.3f} "
+                         "apart); select the whole flap bundle")
         mouth = ((mouth_edge[0][0] + mouth_edge[1][0]) / 2,
                  (mouth_edge[0][1] + mouth_edge[1][1]) / 2)
         info = {"mouth": mouth, "hidden_dst": dst,
@@ -1593,17 +1657,19 @@ class FaceState:
         - Recorded creases must cover both diagonals with one
           kind and the midline with the opposite kind (Maekawa at
           the centre: 4 diagonal segments against 2 midline
-          segments).  Diagonals VALLEY + midline MOUNTAIN puts
-          the base-side wall group in front; the opposite
-          assignment puts the far-side group in front.
+          segments).  Diagonals VALLEY + midline MOUNTAIN (as
+          seen by the viewer) puts the far-side group in front;
+          the opposite assignment puts the base-side group in
+          front.
         - Each region maps rigidly: the two big triangles
           (base-side and far-side) onto the whole waterbomb
           triangle, the four small triangles onto its left/right
-          halves.  Layer order bottom->top: back small triangles,
-          back big triangle, front big triangle, front small
-          triangles, so each front flap (small triangle over the
-          big triangle's corner) can fold up first, and the back
-          flaps are the bottom layers.
+          halves.  Layer order bottom->top: back big triangle,
+          back small triangles, front small triangles, front big
+          triangle -- big triangles are the outer walls and the
+          small triangles meet inside, as hinge contact forces
+          (SPEC section 20).  Each front flap (front big corner
+          over the front small triangle) folds up first.
         Area, rigidity and hinge coincidence/bending are checked;
         a torn hinge raises instead of producing a plausible
         triangle."""
@@ -1669,7 +1735,7 @@ class FaceState:
         side = self.faces[0].side
         diag_viewer = sheet_kind(diag_kind, side)
         mid_viewer = sheet_kind(mid_kind, side)
-        front_group = "base" if diag_viewer == "VALLEY" else "far"
+        front_group = "far" if diag_viewer == "VALLEY" else "base"
         # (group, category, region triangle, target triangle)
         regions = [
             ("base", "big", [apex, left, right],
@@ -1717,10 +1783,17 @@ class FaceState:
                     f"cover the sheet (region {ri} area "
                     f"{region_area[ri]} != {expected})")
         back_group = "far" if front_group == "base" else "base"
-        faces = (buckets[(back_group, "small")]
-                 + buckets[(back_group, "big")]
-                 + buckets[(front_group, "big")]
-                 + buckets[(front_group, "small")])
+        # Big triangles are the outer walls, small triangles
+        # meet inside: hinge contact forces this order (diagonal
+        # mountain = back sides touch, midline valley = front
+        # sides touch; see SPEC section 20).  The reverse order
+        # put the midline hinge faces at the two ends of the
+        # stack with the big triangles between them -- a pocket
+        # hinge crossing and an inverted centre assignment.
+        faces = (buckets[(back_group, "big")]
+                 + buckets[(back_group, "small")]
+                 + buckets[(front_group, "small")]
+                 + buckets[(front_group, "big")])
         _check_state(faces, math.sqrt(self.area),
                      "collapse_waterbomb")
         info = {"far_left": far_left, "far_right": far_right,
@@ -1810,6 +1883,21 @@ class FaceState:
                     "open_pocket_squash: front wall must be exactly "
                     f"half the sheet area (got {total} of "
                     f"{self.area}); name the whole pocket wall")
+        # Wall identity seed: the front wall is the wall whose
+        # exterior faces the viewer, so at the pocket centroid
+        # the topmost face belongs to it and the bottommost does
+        # not.  This rejects the complement wall and BOTTOM_HALF
+        # naming; the exact-hinge check below rejects the rest
+        # (44/44 half-area subsets passed before these checks).
+        cen = ((apex[0] + left[0] + right[0]) / 3,
+               (apex[1] + left[1] + right[1]) / 3)
+        stack = self.stack_at(cen)
+        if stack and (stack[-1] not in front_sel
+                      or stack[0] in front_sel):
+            raise ValueError(
+                "open_pocket_squash: named front wall is not the "
+                "front wall (topmost face at the pocket centre "
+                "is not in it, or the bottommost is)")
         maps = {}
         for is_front, X in ((True, NR), (False, NL)):
             maps[(is_front, "L")] = _affine_map(
@@ -1817,6 +1905,7 @@ class FaceState:
             maps[(is_front, "R")] = _affine_map(
                 [apex, right, M], [apex, B, X])
         left_pieces, right_pieces = [], []
+        sides_by_face: dict[int, set] = {}
         for i, face in enumerate(self.faces):
             inv = invert(face.mat)
             la, lb = apply(inv, apex), apply(inv, M)
@@ -1833,6 +1922,7 @@ class FaceState:
                 if abs(s) < 1e-9:
                     continue
                 side = "L" if s * sl > 0 else "R"
+                sides_by_face.setdefault(i, set()).add(side)
                 piece = Face(part, compose(
                     maps[(i in front_sel, side)], face.mat))
                 (left_pieces if side == "L"
@@ -1848,9 +1938,48 @@ class FaceState:
                         "pocket wall of this triangle")
         _check_state(faces, math.sqrt(self.area),
                      "open_pocket_squash")
+        # Exact hinge coincidence, no bent-hinge allowance: the
+        # squashed square is a flat state, so every shared edge
+        # must land on itself.  A wrong wall assignment tears
+        # hinges by a full segment (boat hat: gap 50) while the
+        # bent allowance (one endpoint pivots) let it pass.
+        for i in range(len(faces)):
+            for j in range(i + 1, len(faces)):
+                edge = shared_edge(faces[i], faces[j])
+                if edge is None:
+                    continue
+                p_ = [apply(faces[i].mat, edge[0]),
+                      apply(faces[i].mat, edge[1])]
+                q_ = [apply(faces[j].mat, edge[0]),
+                      apply(faces[j].mat, edge[1])]
+                dist = min(max(math.dist(p_[0], q_[0]),
+                               math.dist(p_[1], q_[1])),
+                           max(math.dist(p_[0], q_[1]),
+                               math.dist(p_[1], q_[0])))
+                if dist > 1e-6:
+                    raise ValueError(
+                        "open_pocket_squash: named front wall is "
+                        f"not a pocket wall (hinge between pieces "
+                        f"{i} and {j} would tear, landing "
+                        f"{dist:.3f} apart)")
         info = {"bottom": B, "left_point": NL, "right_point": NR,
                 "base_mid": M}
-        return self._spawn(faces), info
+        # Record the axis crease explicitly for faces containing
+        # the apex.  Front wall folds along the axis as
+        # a viewer valley, back wall as a viewer mountain
+        # (sheet kind per face).  Auto-record guessing from
+        # derived relations broke Maekawa on the boat square
+        # (centre vertex M3 V3).
+        creases = self.creases
+        for is_front, kind in ((True, "VALLEY"),
+                               (False, "MOUNTAIN")):
+            sel = {i for i, f in enumerate(self.faces)
+                   if (i in front_sel) == is_front
+                   and any(math.dist(p, apex) < 1e-6
+                           for p in f.folded)}
+            creases = self._creases_with(sel, apex, M, kind,
+                                         base=creases)
+        return self._spawn(faces, creases=creases), info
 
     def fold_line(self, a, b, move_positive, kind="VALLEY", layers="ALL", place="AUTO", allow_bend=False):
         sel = self._select(layers)
@@ -2379,10 +2508,17 @@ class FaceState:
             raise ValueError(
                 f"reverse_points: {len(groups)} distinct point(s) at src "
                 f"but {len(dsts)} destination(s) given")
-        body, stump, moved = [], [], []
+        # Staying faces (body + stump) keep their original list
+        # order, interleaved.  Demoting every stump face below
+        # the body (the old stump + body[:k] + moved + body[k:])
+        # made the insertion depth t = S + B/2 instead of the
+        # centre (S+B)/2 -- the bundle landed S/2 layers too
+        # high, between pocket walls it should not be between
+        # (crane 32 / kohaku 128 pocket hinge crossings).
+        stay, moved = [], []
         for i, face in enumerate(self.faces):
             if i not in assign:
-                body.append(face); continue
+                stay.append(face); continue
             dst = assign[i]
             mid = ((src[0]+dst[0])/2, (src[1]+dst[1])/2)
             d = (dst[0]-src[0], dst[1]-src[1])
@@ -2399,20 +2535,20 @@ class FaceState:
                 if (side_of(c2, a, b) > 0) == (side_of(src, a, b) > 0):
                     moved.append(Face(part, compose(refl, face.mat)))
                 else:
-                    stump.append(nf)
+                    stay.append(nf)
         if not moved:
             raise ValueError("reverse_points: nothing moved")
         if place == "INSIDE":
-            k = len(body)//2
-            faces = stump + body[:k] + moved[::-1] + body[k:]
+            k = len(stay)//2
+            faces = stay[:k] + moved[::-1] + stay[k:]
         elif place == "OUTSIDE":
-            # Outside reverse: the point wraps around the outside of
-            # the stack and lands on top of it (front), stump stays
-            # behind the body.  Same crease/reflection, opposite
-            # layer semantics -- the two must not be conflated.
-            faces = stump + body + moved[::-1]
+            # Outside reverse: the point wraps around the outside
+            # of the stack and lands on top of it (front).  Same
+            # crease/reflection, opposite layer semantics -- the
+            # two must not be conflated.
+            faces = stay + moved[::-1]
         elif place == "OUTSIDE_BACK":
-            faces = moved + stump + body
+            faces = moved + stay
         else:
             raise ValueError(f"reverse_points: bad place {place!r}")
         total = sum(area(f.folded) for f in faces)

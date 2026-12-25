@@ -230,6 +230,7 @@ def state_to_crease_pattern(state: FaceState) -> CreasePattern:
     assignments: list[str] = []
     sources: list[str] = []
     bent_edges: list[dict] = []
+    flat_kinds: list = []
     disagreements: list[dict] = []
     folded = [f.folded for f in state.faces]
     for (ia, ib), fl in sorted(edge_faces.items()):
@@ -241,6 +242,7 @@ def state_to_crease_pattern(state: FaceState) -> CreasePattern:
         if len(fl) == 1:
             assignments.append("B")
             sources.append("boundary")
+            flat_kinds.append(None)
             continue
         f_idx, g_idx = fl
         ff, fg = state.faces[f_idx], state.faces[g_idx]
@@ -271,6 +273,15 @@ def state_to_crease_pattern(state: FaceState) -> CreasePattern:
                     f"({ff.side}/{fg.side}): inconsistent state")
             assignments.append("F")
             sources.append("flat")
+            # A flat hinge with a history record is a real crease
+            # currently opened flat; its recorded kind still
+            # counts for Maekawa/Kawasaki at its vertices (the
+            # theorem counts every crease in the pattern, not
+            # only the ones folded in this state).  F without a
+            # record is an artificial subdivision and does not.
+            flat_kinds.append(
+                None if record is None
+                else ("V" if record == "VALLEY" else "M"))
             continue
         # folded (or bent) hinge: history first, then the local
         # relation at the hinge, then -- only for a state with
@@ -285,11 +296,24 @@ def state_to_crease_pattern(state: FaceState) -> CreasePattern:
             mid = ((p[0] + q[0]) / 2, (p[1] + q[1]) / 2)
             pt = (mid[0] + 0.01 * (cen[0] - mid[0]),
                   mid[1] + 0.01 * (cen[1] - mid[1]))
-            above = above_at(state.layer_relations, f_idx, g_idx, pt)
-            if above is not None:
-                upper = f_idx if above else g_idx
+            # Only an ADJACENT pair in the local stack touches at
+            # the hinge, so only then does the upper face's side
+            # determine the kind (front-front contact = valley,
+            # back-back = mountain).  A pocket hinge with layers
+            # between its faces determines nothing here; history
+            # is the source, and comparing against a non-adjacent
+            # "relation kind" produced false disagreements.
+            try:
+                stack = state.stack_at(pt)
+            except ValueError:
+                stack = []
+            if (f_idx in stack and g_idx in stack and abs(
+                    stack.index(f_idx) - stack.index(g_idx)) == 1):
+                upper = (f_idx if stack.index(f_idx)
+                         > stack.index(g_idx) else g_idx)
                 relation_kind = ("V" if state.faces[upper].side
                                  == "BACK" else "M")
+        flat_kinds.append(None)
         if record is not None:
             assignments.append("V" if record == "VALLEY" else "M")
             sources.append("history")
@@ -314,7 +338,8 @@ def state_to_crease_pattern(state: FaceState) -> CreasePattern:
         sheet_width=state.width, sheet_height=state.height,
         diagnostics={"bent_edges": bent_edges,
                      "assignment_sources": sources,
-                     "assignment_disagreements": disagreements})
+                     "assignment_disagreements": disagreements,
+                     "flat_crease_kinds": flat_kinds})
 
 # ---------------------------------------------------------------- FOLD 出力
 
@@ -340,9 +365,25 @@ def state_to_fold(state: FaceState, title: str | None = None) -> dict:
     for r in state.layer_relations:
         key = (r.above, r.below)
         pair_area[key] = pair_area.get(key, 0.0) + r.area
+    # Emit an entry only when the direction is uniform over the
+    # WHOLE overlap.  A woven pair (both directions) or a
+    # partial relation asserted globally would be silently
+    # wrong in the minority / unknown region on re-import --
+    # and on an area tie the old code emitted both directions,
+    # which its own importer rejected as a cycle.  Omission is
+    # the FOLD-spec meaning of "unknown"; the exact regions
+    # stay in orilang:layer_relations.  (One signed triple per
+    # pair cannot encode region-dependent order: two states
+    # differing only inside a subregion map to the same triple,
+    # so standard-only exactness for weaving is impossible
+    # without subdividing faces; see SPEC section 20.)
     face_orders = []
     for (above, below), area in sorted(pair_area.items()):
-        if area < pair_area.get((below, above), 0.0):
+        if pair_area.get((below, above), 0.0) > 1e-9:
+            continue
+        overlap = overlap_area(state.faces[above].folded,
+                               state.faces[below].folded)
+        if area < overlap - 1e-6:
             continue
         s = 1 if state.faces[below].side == "FRONT" else -1
         face_orders.append([above, below, s])
@@ -645,6 +686,17 @@ def fold_to_state(data: dict) -> FaceState:
         order = data.get("orilang:layer_order", list(range(n)))
         _require(sorted(order) == list(range(n)),
                  "orilang:layer_order is not a permutation of faces")
+        for t in transforms:
+            _require(len(t) == 6,
+                     "orilang:face_transforms entry must have 6 numbers")
+            a, b, c, d = (float(t[0]), float(t[1]),
+                          float(t[2]), float(t[3]))
+            _require(abs(a * a + c * c - 1) < 1e-6
+                     and abs(b * b + d * d - 1) < 1e-6
+                     and abs(a * b + c * d) < 1e-6
+                     and abs(abs(a * d - b * c) - 1) < 1e-6,
+                     "orilang:face_transforms is not rigid "
+                     "(paper would stretch)")
         faces = [Face(cp.face_polygon(i), tuple(transforms[i]))
                  for i in order]
         pos = {face: k for k, face in enumerate(order)}
