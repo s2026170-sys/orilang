@@ -409,22 +409,26 @@ class VM:
         reference step 8, before the squash panel)."""
         self._record("ANNOTATE", arrow=[(tuple(src), tuple(dst), "VALLEY",
                                          tuple(crease_a), tuple(crease_b))])
-    def _fold_to_center(self, a, b, dst):
-        """Reference step 12: fold both side flaps to the centre line
-        (front and back in one panel; arrows on the previous panel)."""
+    def _fold_to_center(self, a, b, dst, layers="ALL"):
+        """Reference step 12, one side at a time: fold that side's two
+        flaps to the centre line. layers selects the flap stack
+        (front = TOP10 of the bird base; after turn_over the back
+        flap is the top 18 faces, the folded front pieces sit below)."""
         a, b, dst = tuple(a), tuple(b), tuple(dst)
         self._attach_arrow((a, dst, "VALLEY"))
         self._attach_arrow((b, dst, "VALLEY"))
-        self.state = self.state.fold_p2p(a, dst, "VALLEY", "ALL", "TOP",
+        self.state = self.state.fold_p2p(a, dst, "VALLEY", layers, "TOP",
                                          allow_bend=True)
-        self.state = self.state.fold_p2p(b, dst, "VALLEY", "ALL", "TOP",
+        self.state = self.state.fold_p2p(b, dst, "VALLEY", layers, "TOP",
                                          allow_bend=True)
         self._record("FOLD_TO_CENTER")
-    def _reverse_point(self, src, dst):
-        """Reference step 13: inside-reverse the two lower points."""
+    def _reverse_point(self, src, dst, skip=0, take=8):
+        """Reference step 13: inside-reverse only the neck/tail point
+        layers (skip/take select them in the stack at src); the wing
+        layers sharing the point stay, keeping the long lower point."""
         src, dst = tuple(src), tuple(dst)
         self._attach_arrow((src, dst, "VALLEY"))
-        self.state = self.state.reverse_point(src, dst)
+        self.state = self.state.reverse_point(src, dst, int(skip), int(take))
         self._record("INSIDE_REVERSE_POINTS")
     def _undo(self):
         # restore previous state (precrease and unfold)

@@ -172,7 +172,12 @@ def validate_state(faces, paper_area=10000.0, outline=None):
             q = [apply(faces[j].mat, edge[0]), apply(faces[j].mat, edge[1])]
             dist = min(max(math.dist(p[0], q[0]), math.dist(p[1], q[1])),
                        max(math.dist(p[0], q[1]), math.dist(p[1], q[0])))
-            if dist > 1e-6:
+            # A bent hinge is allowed: pocket opening rotates a shared
+            # edge about one fixed endpoint (lengths must match).
+            bent = (min(math.dist(p[0], q[0]), math.dist(p[0], q[1]),
+                        math.dist(p[1], q[0]), math.dist(p[1], q[1])) < 1e-6
+                    and abs(math.dist(*p) - math.dist(*q)) < 1e-6)
+            if dist > 1e-6 and not bent:
                 problems.append(
                     f"hinge between faces {i} and {j} torn: shared edge "
                     f"lands {dist:.2f} apart")

@@ -26,7 +26,9 @@ LABELS = [
     "9. squash pocket (petal)",
     "10. turn over",
     "11. petal other side: bird base",
-    "12. fold flaps to centre",
+    "12. front flaps to centre",
+    "12. turn over",
+    "12. back flaps to centre",
     "13. inside reverse points",
 ]
 

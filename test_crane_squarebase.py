@@ -35,24 +35,28 @@ OUTLINES = [
     [(_T, _T), (_A, 50), (0, 50), (0, 0), (50, 0), (50, _A)],
     # 11 bird base: both petals done, narrow kite tip/crease-ends/open
     [(_T, _T), (_A, 50), (0, 0), (50, _A)],
-    # 12 side flaps folded to centre: narrower kite
+    # 12a front flaps to centre: outline still bird base (back is wide)
+    [(_T, _T), (_A, 50), (0, 0), (50, _A)],
+    # 12b turn over
+    [(_T, _T), (_A, 50), (0, 0), (50, _A)],
+    # 12c back flaps to centre: narrower kite
     [(0, 0), (32.355211543, 13.401967434), (70.308361424, 69.739399698), (_T, _T),
      (69.739399698, 70.308361424), (13.401967434, 32.355211543)],
-    # 13 inside-reverse lower points: bottom point tucked up inside
-    [(10.355339059, 25), (25, 10.355339059), (32.355211543, 13.401967434),
-     (70.308361424, 69.739399698), (_T, _T), (69.739399698, 70.308361424),
-     (13.401967434, 32.355211543)],
+    # 13 inside-reverse neck/tail point layers only: wing layers keep
+    # the long lower point, outline unchanged
+    [(0, 0), (32.355211543, 13.401967434), (70.308361424, 69.739399698), (_T, _T),
+     (69.739399698, 70.308361424), (13.401967434, 32.355211543)],
 ]
 EXPECTED_FOOTPRINT = [10000, 5000, 2500, 3750, 3750, 2500,
                       2500, 2500, 3106.601717798, 3106.601717798, 2071.067811865,
-                      1354.394329374, 1095.510852891]
-EXPECTED_FACES = [1, 2, 4, 6, 6, 8, 8, 8, 14, 14, 20, 40, 48]
+                      2071.067811865, 2071.067811865, 1354.394329374, 1354.394329374]
+EXPECTED_FACES = [1, 2, 4, 6, 6, 8, 8, 8, 14, 14, 20, 28, 28, 40, 44]
 
 problems = validate_source(SRC, outlines=OUTLINES)
 assert not problems, problems
 
 states, vm = panel_states(SRC)
-assert len(states) == 13
+assert len(states) == 15
 for i, state in enumerate(states):
     faces = state.faces
     assert len(faces) == EXPECTED_FACES[i], (i, len(faces))
@@ -122,7 +126,7 @@ print("bird base: tip-to-open = 100 (sheet diagonal)")
 
 # renderer: one fixed scale, panel 1 twice as wide as panel 6 on screen
 svg = render_svg(vm.history, cols=3, cell=240, rotate_deg=45,
-                 labels=[f"{i+1}" for i in range(13)])
+                 labels=[f"{i+1}" for i in range(15)])
 # faces + inset layer-edge outlines + arrowhead triangles + turn symbols
 n_arrows = sum(len(e[2]) if isinstance(e[2], list) else (1 if e[2] else 0)
                for e in vm.history)
