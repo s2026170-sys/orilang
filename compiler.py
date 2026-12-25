@@ -284,7 +284,7 @@ class VM:
             "faces": lambda: len(self.state.faces) if self.state else 0,
             "crimp": self._crimp, "petal": self._petal,
             "squash": self._squash, "sink": self._sink,
-            "rabbit_ear": self._rabbit_ear, "lift": self._lift, "squash_pocket": self._squash_pocket, "collapse_pocket": self._collapse_pocket, "precrease": self._precrease, "squash_to": self._squash_to, "split_line": self._split_line, "petal_fold": self._petal_fold, "kite_precrease": self._kite_precrease, "annotate_arrow": self._annotate_arrow, "fold_to_center": self._fold_to_center, "reverse_point": self._reverse_point, "show": self._show,
+            "rabbit_ear": self._rabbit_ear, "lift": self._lift, "squash_pocket": self._squash_pocket, "collapse_pocket": self._collapse_pocket, "precrease": self._precrease, "squash_to": self._squash_to, "split_line": self._split_line, "petal_fold": self._petal_fold, "kite_precrease": self._kite_precrease, "annotate_arrow": self._annotate_arrow, "fold_to_center": self._fold_to_center, "reverse_point": self._reverse_point, "reverse_points": self._reverse_points, "show": self._show,
         }
     def _attach_arrow(self, arrow):
         # arrow: (src, dst, kind) or (src, dst, kind, crease_a, crease_b);
@@ -433,6 +433,16 @@ class VM:
         for d in dsts:
             self._attach_arrow((src, d, "VALLEY"))
             self.state = self.state.reverse_point(src, d, int(skip), int(take))
+        self._record("INSIDE_REVERSE_POINTS")
+    def _reverse_points(self, src, dsts):
+        """Reference step 13: inside-reverse both neck/tail points.
+        All layers forming the lower point split left/right and fold
+        diagonally up/out, tucked inside the wing stack."""
+        src = tuple(src)
+        dsts = [tuple(d) for d in dsts]
+        for d in dsts:
+            self._attach_arrow((src, d, "VALLEY"))
+        self.state = self.state.reverse_points(src, dsts)
         self._record("INSIDE_REVERSE_POINTS")
     def _show(self):
         """Record the current state again as its own panel, so the next

@@ -45,19 +45,16 @@ OUTLINES = [
     # 12d back-fold result / inside-reverse operation panel: narrower kite
     [(0, 0), (32.355211543, 13.401967434), (70.308361424, 69.739399698), (_T, _T),
      (69.739399698, 70.308361424), (13.401967434, 32.355211543)],
-    # 13 neck & tail done (inside-reverse result): the two middle point layers split
-    # diagonally outward/up, tips sticking out past the wing outline;
-    # wing layers keep the long lower point
-    [(0, 0), (32.355211543, 13.401967434), (34.998325124, 17.325389674),
-     (45.961940777, 24.748737342), (40.683876050, 25.764988000),
-     (70.308361424, 69.739399698), (_T, _T), (69.739399698, 70.308361424),
-     (25.764988000, 40.683876050), (24.748737342, 45.961940777),
-     (17.325389674, 34.998325124), (13.401967434, 32.355211543)],
+    # 13 neck & tail done: ALL lower-point layers inside-reversed
+    # diagonally up/out; downward legs vanish, W/crown silhouette.
+    # Exact union boundary is self-touching (slivers), so no outline
+    # polygon here; the W shape is asserted numerically below instead.
+    None,
 ]
 EXPECTED_FOOTPRINT = [10000, 5000, 2500, 3750, 3750, 2500,
                       2500, 2500, 3106.601717798, 3106.601717798, 2071.067811865,
-                      2071.067811865, 2071.067811865, 2071.067811865, 1354.394329374, 1404.717020542]
-EXPECTED_FACES = [1, 2, 4, 6, 6, 8, 8, 8, 14, 14, 20, 28, 28, 28, 40, 44]
+                      2071.067811865, 2071.067811865, 2071.067811865, 1354.394329374, 1320.708261745]
+EXPECTED_FACES = [1, 2, 4, 6, 6, 8, 8, 8, 14, 14, 20, 28, 28, 28, 40, 48]
 
 problems = validate_source(SRC, outlines=OUTLINES)
 assert not problems, problems
@@ -72,7 +69,8 @@ for i, state in enumerate(states):
     footprint = union_area([f.folded for f in faces])
     assert abs(footprint - EXPECTED_FOOTPRINT[i]) < 1e-6, (i, footprint)
     print(f"panel {i+1}: faces={len(faces)} face-area={total:.1f} "
-          f"footprint={footprint:.1f} outline-area={poly_area(OUTLINES[i]):.1f}")
+          f"footprint={footprint:.1f} outline-area="
+          f"{poly_area(OUTLINES[i]) if OUTLINES[i] else float('nan'):.1f}")
 
 # final square base: side 50, diagonal 100/sqrt(2), 4 layers per half,
 # top faces are the BACK (white) side, as expected starting FRONT up
@@ -110,7 +108,7 @@ assert any("not rigid" in p for p in validate_state(stretched))
 # a leftover flap sticking out of the expected outline is rejected
 leftover = states[5].faces + [Face([(0, 0), (50, 0), (50, 50)],
                                     (1, 0, 0, 1, -60, 60))]
-assert validate_state(leftover, outline=OUTLINES[-1])
+assert validate_state(leftover, outline=OUTLINES[5])
 
 # an arrow starting in empty space is rejected
 assert validate_arrow(((200, 200), (25, 25), "VALLEY"), final)
@@ -155,7 +153,23 @@ print("panel labels unique, auto-numbered 1-16:", labels[-4:])
 assert vm.history[12][0] == "TURN_OVER" and not vm.history[12][2], vm.history[12]
 assert EXPECTED_FOOTPRINT[12] == EXPECTED_FOOTPRINT[13] > EXPECTED_FOOTPRINT[14]
 assert vm.history[13][2] and vm.history[14][2]
-assert EXPECTED_FOOTPRINT[15] > EXPECTED_FOOTPRINT[14]
+# panel 16 W/crown silhouette in display coords (rotate +45 about centre):
+# downward legs gone (min y was -70.7 in panel 15), neck/tail tips at
+# (+-32, +10) sticking out past the wing body (half-width 13.4) and
+# above its widest point (y=-38.4); wing tip still at top (y=29.3).
+def _disp(pt):
+    x, y = pt[0] - 50.0, pt[1] - 50.0
+    c = math.sqrt(0.5)
+    return (x * c - y * c, x * c + y * c)
+pts15 = [_disp(p) for f in states[14].faces for p in f.folded]
+pts16 = [_disp(p) for f in states[15].faces for p in f.folded]
+assert min(p[1] for p in pts15) < -70
+assert min(p[1] for p in pts16) > -40, min(p[1] for p in pts16)
+for tip in [(-32.0, 10.0), (32.0, 10.0)]:
+    assert any(math.dist(p, tip) < 1e-6 for p in pts16), tip
+assert max(p[0] for p in pts16) > 30 and min(p[0] for p in pts16) < -30
+assert abs(max(p[1] for p in pts16) - 29.28932188134524) < 1e-6
+print("panel 16 W silhouette OK: legs gone, neck/tail tips at (+-32,+10)")
 print("panel semantics OK: 13 turn-over only, 14 wide+inward, "
       "15 narrow+outward, 16 neck/tail done")
 print("all crane tests passed (steps 1-13, 16 panels)")

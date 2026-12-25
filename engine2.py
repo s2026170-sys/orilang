@@ -504,6 +504,57 @@ class FaceState:
         k = len(stay)//2
         return FaceState(stay[:k] + moved[::-1] + stay[k:], self.size)
 
+    def reverse_points(self, src, dsts):
+        """Inside-reverse BOTH points sharing the tip at src (neck and
+        tail): every layer that forms the lower point is split by its
+        crease (perpendicular bisector of src->dst) and reflected as a
+        rigid piece to its destination, left layers to dsts[0], right
+        layers to dsts[1] (side decided by face centroid relative to
+        the src->midpoint axis).  The moved pieces are tucked into the
+        middle of the stack, i.e. behind the wing layers on top and in
+        front of the wing layers below -- inside the body, as an
+        inside reverse requires.  No face is stretched: each piece
+        keeps its shape, only reflected.  Hinges to unmoved faces are
+        either coincident or bent about one fixed endpoint (pocket
+        opening), which the validator checks."""
+        cand = [i for i, f in enumerate(self.faces)
+                if any(math.dist(p, src) < 1e-6 for p in f.folded)]
+        if not cand:
+            raise ValueError("reverse_points: no point layers at src")
+        mid_dst = ((dsts[0][0]+dsts[1][0])/2, (dsts[0][1]+dsts[1][1])/2)
+        axis = (mid_dst[0]-src[0], mid_dst[1]-src[1])
+        stay, moved = [], []
+        for i, face in enumerate(self.faces):
+            if i not in cand:
+                stay.append(face); continue
+            cen = (sum(p[0] for p in face.folded)/len(face.folded),
+                   sum(p[1] for p in face.folded)/len(face.folded))
+            cross = axis[0]*(cen[1]-src[1]) - axis[1]*(cen[0]-src[0])
+            # dsts[0] is the one on the positive-cross side of the axis
+            d0 = dsts[0]
+            cross0 = axis[0]*(d0[1]-src[1]) - axis[1]*(d0[0]-src[0])
+            dst = dsts[0] if (cross > 0) == (cross0 > 0) else dsts[1]
+            mid = ((src[0]+dst[0])/2, (src[1]+dst[1])/2)
+            d = (dst[0]-src[0], dst[1]-src[1])
+            a = (mid[0]-d[1], mid[1]+d[0]); b = (mid[0]+d[1], mid[1]-d[0])
+            refl = reflect_mat(a, b)
+            inv = invert(face.mat)
+            la, lb = apply(inv, a), apply(inv, b)
+            for keep_pos in (True, False):
+                part = clip(face.orig, la, lb, keep_pos)
+                if not part: continue
+                nf = Face(part, face.mat)
+                c2 = (sum(p[0] for p in nf.folded)/len(part),
+                      sum(p[1] for p in nf.folded)/len(part))
+                if (side_of(c2, a, b) > 0) == (side_of(src, a, b) > 0):
+                    moved.append(Face(part, compose(refl, face.mat)))
+                else:
+                    stay.append(nf)
+        if not moved:
+            raise ValueError("reverse_points: nothing moved")
+        k = len(stay)//2
+        return FaceState(stay[:k] + moved[::-1] + stay[k:], self.size)
+
     def turn_over(self, rotate_deg=0.0):
         """Flip the model over, optionally rotating it in the plane to
         the working orientation for the next step (one diagram panel)."""
