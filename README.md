@@ -116,6 +116,12 @@ python3 orilang_server.py --port 9000
 プログラムは画像を作らず、エラーを表示する（CLIの既定動作と同じ）。
 127.0.0.1 のみにバインドするので外部には公開されない。
 
+Colabでも実行できる: GitHubで `orilang_colab.ipynb` を開き、
+「Open in Colab」ボタン（無ければ colab.research.google.com の
+「ファイル → ノートブックを開く → GitHub」でこのリポジトリを指定）
+から開いて、上から順にセルを実行する。例の実行・自分のコードの
+実行・PNG/SVGダウンロードまでできる。
+
 ## ライセンス
 
 MIT（[LICENSE](LICENSE)）。
