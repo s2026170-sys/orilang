@@ -21,6 +21,7 @@ turn_over(-90);
 petal_fold((50, 50), (0, 0), (0, 50), (50, 0));
 fold_to_center((20.71067811865476, 50), (50, 20.71067811865476), (32.5, 32.5), "TOP10");
 turn_over(-90);
+show();
 fold_to_center((20.71067811865476, 50), (50, 20.71067811865476), (32.5, 32.5), "TOP18");
 # neck/tail: the two middle point layers split diagonally outward/up
 # (display: up 50, sideways +-15 from the lower point)
