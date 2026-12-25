@@ -284,7 +284,7 @@ class VM:
             "faces": lambda: len(self.state.faces) if self.state else 0,
             "crimp": self._crimp, "petal": self._petal,
             "squash": self._squash, "sink": self._sink,
-            "rabbit_ear": self._rabbit_ear, "lift": self._lift, "squash_pocket": self._squash_pocket, "collapse_pocket": self._collapse_pocket, "precrease": self._precrease, "squash_to": self._squash_to, "split_line": self._split_line, "petal_fold": self._petal_fold, "kite_precrease": self._kite_precrease, "annotate_arrow": self._annotate_arrow, "fold_to_center": self._fold_to_center, "fold_lower_to_center": self._fold_lower_to_center, "reverse_point": self._reverse_point, "reverse_points": self._reverse_points, "show": self._show,
+            "rabbit_ear": self._rabbit_ear, "lift": self._lift, "squash_pocket": self._squash_pocket, "collapse_pocket": self._collapse_pocket, "precrease": self._precrease, "squash_to": self._squash_to, "split_line": self._split_line, "petal_fold": self._petal_fold, "kite_precrease": self._kite_precrease, "annotate_arrow": self._annotate_arrow, "fold_to_center": self._fold_to_center, "fold_lower_to_center": self._fold_lower_to_center, "reverse_point": self._reverse_point, "reverse_points": self._reverse_points, "show": self._show, "fold_flap": self._fold_flap,
         }
     def _attach_arrow(self, arrow):
         # arrow: (src, dst, kind) or (src, dst, kind, crease_a, crease_b);
@@ -472,6 +472,28 @@ class VM:
             self._attach_arrow((src, d, "VALLEY", ca, cb, -1))
         self.state = self.state.reverse_points(src, dsts)
         self._record("INSIDE_REVERSE_POINTS")
+    def _fold_flap(self, arrows, crease_a, crease_b, layers="ALL",
+                   place="TOP", kind="VALLEY"):
+        """Fold only the selected layers across an explicit crease.
+
+        arrows is a list of [src, dst] pairs drawn on the current
+        (pre-operation) panel with the explicit crease segment
+        crease_a-crease_b; the moving side is the side of the first
+        src.  layers selects the physical layers that move (see
+        FaceState._select_layers: "ALL", "AT(x,y):TOPn" for a front
+        bundle, "ORIG(x,y)" for one region of the sheet); place is
+        where the moved pieces land in the stack ("TOP", "BOTTOM",
+        "UNDER_TOPn" for tucking into a pocket).  The engine checks
+        area conservation and hinge coincidence/bending, so a flap
+        that is attached elsewhere raises instead of tearing."""
+        pairs = arrows if arrows and isinstance(arrows[0], list) else [arrows]
+        crease_a, crease_b = tuple(crease_a), tuple(crease_b)
+        for src, dst in pairs:
+            self._attach_arrow((tuple(src), tuple(dst), kind,
+                                crease_a, crease_b))
+        self.state = self.state.fold_selected(
+            crease_a, crease_b, tuple(pairs[0][0]), kind, layers, place)
+        self._record("FOLD_FLAP")
     def _show(self):
         """Record the current state again as its own panel, so the next
         operation's arrows land on a fresh copy of the pre-operation

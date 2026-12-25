@@ -157,6 +157,161 @@ class FaceState:
             return {max(cand)}
         raise ValueError(f"bad LAYERS={layers}")
 
+    @staticmethod
+    def _contains(poly, pt) -> bool:
+        """Point inside polygon or on its boundary."""
+        x, y = pt
+        for i in range(len(poly)):
+            ax, ay = poly[i]; bx, by = poly[(i + 1) % len(poly)]
+            dx, dy = bx - ax, by - ay
+            t = 0 if dx == dy == 0 else max(
+                0, min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)))
+            if math.hypot(x - (ax + t * dx), y - (ay + t * dy)) < 1e-7:
+                return True
+        inside = False
+        for i in range(len(poly)):
+            x1, y1 = poly[i]; x2, y2 = poly[(i + 1) % len(poly)]
+            if (y1 > y) != (y2 > y) and x < (x2 - x1) * (y - y1) / (y2 - y1) + x1:
+                inside = not inside
+        return inside
+
+    def _select_layers(self, layers: str) -> set[int]:
+        """Layer selection for fold_selected.
+
+        - "ALL", "TOPn", "BOTTOMn": stack position over all faces.
+        - "AT(x,y):TOPn" / "AT(x,y):BOTTOMn": the top/bottom n faces
+          covering the folded point (x, y) -- e.g. the front bundle
+          at a point, leaving the layers under it in place.
+        - "ORIG(x,y)": every face whose ORIGINAL-sheet polygon
+          contains (x, y).
+        - "ORIG_RECT(x1,y1,x2,y2)": every face whose original-sheet
+          centroid lies in the rectangle.  Orig polygons partition
+          the sheet, so a rectangle matching one region of the
+          sheet (e.g. a quadrant) selects exactly the pieces of
+          that physical region (face identity), however often it
+          was split -- including small pieces that no longer
+          contain any single chosen point.
+        """
+        if layers == "ALL" or layers.startswith(("TOP", "BOTTOM")):
+            return self._select(layers)
+        if layers.startswith("AT(") and "):" in layers:
+            pt = tuple(float(v) for v in layers[3:layers.index("):")].split(","))
+            rest = layers[layers.index("):") + 2:]
+            cand = [i for i, f in enumerate(self.faces)
+                    if self._contains(f.folded, pt)]
+            if not cand:
+                raise ValueError(f"fold_selected: no layer at {pt}")
+            if rest.startswith("TOP"):
+                n = int(rest[3:] or 1)
+                if n > len(cand):
+                    raise ValueError(f"fold_selected: only {len(cand)} layers at {pt}")
+                return set(cand[-n:])
+            if rest.startswith("BOTTOM"):
+                n = int(rest[6:] or 1)
+                if n > len(cand):
+                    raise ValueError(f"fold_selected: only {len(cand)} layers at {pt}")
+                return set(cand[:n])
+            raise ValueError(f"fold_selected: bad layer spec {layers!r}")
+        if layers.startswith("ORIG_RECT(") and layers.endswith(")"):
+            x1, y1, x2, y2 = (float(v) for v in layers[10:-1].split(","))
+            sel = set()
+            for i, f in enumerate(self.faces):
+                cx = sum(p[0] for p in f.orig) / len(f.orig)
+                cy = sum(p[1] for p in f.orig) / len(f.orig)
+                if x1 < cx < x2 and y1 < cy < y2:
+                    sel.add(i)
+            if not sel:
+                raise ValueError(f"fold_selected: no face with orig centroid "
+                                 f"in rect {(x1, y1, x2, y2)}")
+            return sel
+        if layers.startswith("ORIG(") and layers.endswith(")"):
+            pt = tuple(float(v) for v in layers[5:-1].split(","))
+            sel = {i for i, f in enumerate(self.faces)
+                   if self._contains(f.orig, pt)}
+            if not sel:
+                raise ValueError(f"fold_selected: no face contains orig point {pt}")
+            return sel
+        raise ValueError(f"fold_selected: bad layer spec {layers!r}")
+
+    def fold_selected(self, a, b, src, kind="VALLEY", layers="ALL",
+                      place="TOP"):
+        """Fold only the selected layers across crease a-b.
+
+        The moving side is the side containing src.  Selected faces
+        are split by the crease (preimage in the original sheet) and
+        the src-side pieces reflect rigidly; unselected faces and
+        the staying pieces do not move, so a front bundle can fold
+        while the layers under it stay (kabuto flaps, horns, band),
+        and a point can tuck inside the stack (place="UNDER_TOPn"
+        inserts the moved pieces below the top n staying faces;
+        "TOP"/"BOTTOM" put them on top of / under the whole stack).
+
+        Unlike fold_line(allow_bend=True) this never skips the tear
+        check: every orig-shared edge split by the fold must either
+        land on the same folded segment or be a bent hinge (one
+        endpoint fixed, length preserved -- a pocket opening).
+        Anything else raises instead of tearing the paper.
+        """
+        a, b, src = (tuple(map(float, p)) for p in (a, b, src))
+        if math.dist(a, b) < 1e-9:
+            raise ValueError("fold_selected: degenerate crease")
+        if abs(side_of(src, a, b)) < 1e-9:
+            raise ValueError("fold_selected: src lies on the crease")
+        sel = self._select_layers(layers)
+        move_positive = side_of(src, a, b) > 0
+        pieces: list[tuple[Face, bool]] = []
+        for i, face in enumerate(self.faces):
+            if i not in sel:
+                pieces.append((face, False)); continue
+            inv = invert(face.mat)
+            la, lb = apply(inv, a), apply(inv, b)
+            for keep_pos in (True, False):
+                part = clip(face.orig, la, lb, keep_pos)
+                if not part: continue
+                nf = Face(part, face.mat)
+                cen = (sum(p[0] for p in nf.folded) / len(part),
+                       sum(p[1] for p in nf.folded) / len(part))
+                pieces.append((nf, (side_of(cen, a, b) > 0) == move_positive))
+        if not any(m for _, m in pieces):
+            raise ValueError("fold_selected: fold moves nothing "
+                             "(selected layers are not on the src side)")
+        for i in range(len(pieces)):
+            for j in range(i + 1, len(pieces)):
+                fi, mi = pieces[i]; fj, mj = pieces[j]
+                if mi == mj: continue
+                edge = shared_edge(fi, fj)
+                if edge is None: continue
+                p = [apply(fi.mat, edge[0]), apply(fi.mat, edge[1])]
+                q = [apply(fj.mat, edge[0]), apply(fj.mat, edge[1])]
+                dist = min(max(math.dist(p[0], q[0]), math.dist(p[1], q[1])),
+                           max(math.dist(p[0], q[1]), math.dist(p[1], q[0])))
+                bent = (min(math.dist(p[0], q[0]), math.dist(p[0], q[1]),
+                            math.dist(p[1], q[0]), math.dist(p[1], q[1])) < 1e-6
+                        and abs(math.dist(*p) - math.dist(*q)) < 1e-6)
+                if dist > 1e-6 and not bent:
+                    raise ValueError(
+                        f"fold_selected: hinge between pieces {i} and {j} "
+                        f"would tear (shared edge lands {dist:.3f} apart); "
+                        f"the selected layers are attached elsewhere")
+        refl = reflect_mat(a, b)
+        stay = [f for f, m in pieces if not m]
+        moved = [Face(f.orig, compose(refl, f.mat)) for f, m in pieces if m]
+        if place == "TOP":
+            faces = stay + moved[::-1]
+        elif place == "BOTTOM":
+            faces = moved + stay
+        elif place == "INSIDE" or place.startswith("UNDER_TOP"):
+            n = 1 if place == "INSIDE" else int(place[9:] or 1)
+            if n > len(stay):
+                raise ValueError(f"fold_selected: place {place} deeper than stack")
+            faces = stay[:-n] + moved[::-1] + stay[-n:] if n else stay + moved[::-1]
+        else:
+            raise ValueError(f"fold_selected: bad place {place!r}")
+        total = sum(area(f.folded) for f in faces)
+        if abs(total - self.size * self.size) > 1e-6:
+            raise ValueError(f"fold_selected: face area {total} != sheet area")
+        return FaceState(faces, self.size)
+
     def split_line(self, a, b, layers="ALL"):
         """Split faces along a line without moving anything (crease)."""
         sel = self._select(layers)
