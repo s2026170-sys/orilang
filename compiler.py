@@ -291,6 +291,14 @@ class VM:
         # stale pre-reorient panel, which the validator must reject.
         self._unrecorded_change = False
         self.stale_panel_problems = []
+        # Composite diagram step (begin_group/end_group): while a
+        # group is open, operations execute and are checked as
+        # usual but record no panel; their arrows gather on the
+        # pre-group panel (history[-1], which does not change
+        # while the group is open) and end_group records the one
+        # result panel.  None = no group open (nesting is an
+        # error, so a single slot is enough).
+        self._group = None
         self.globals = {
             "VALLEY": "VALLEY", "MOUNTAIN": "MOUNTAIN",
             # TOP/BOTTOM are placements (above/below every staying
@@ -308,6 +316,7 @@ class VM:
             "below": lambda sel: ("PLACE", "BELOW", sel),
             "above": lambda sel: ("PLACE", "ABOVE", sel),
             "face_at": lambda pt: self._face_at(pt),
+            "bundle_at": lambda pt, n=1: self._bundle_at(pt, n),
             "vertex": lambda pt, tol=2.0: self._vertex(pt, tol),
             "tip": lambda dx, dy: self._tip(dx, dy),
             "midpoint": lambda a, b: ((a[0]+b[0])/2, (a[1]+b[1])/2),
@@ -320,6 +329,7 @@ class VM:
             "crimp": self._crimp, "petal": self._petal,
             "squash": self._squash, "sink": self._sink, "sink_closed": self._sink_closed,
             "rabbit_ear": self._rabbit_ear, "lift": self._lift, "squash_pocket": self._squash_pocket, "collapse_pocket": self._collapse_pocket, "precrease": self._precrease, "precrease_line": self._precrease_line, "collapse_waterbomb": self._collapse_waterbomb, "open_pocket_squash": self._open_pocket_squash, "squash_to": self._squash_to, "split_line": self._split_line, "petal_fold": self._petal_fold, "kite_precrease": self._kite_precrease, "annotate_arrow": self._annotate_arrow, "fold_to_center": self._fold_to_center, "fold_lower_to_center": self._fold_lower_to_center, "reverse_point": self._reverse_point, "reverse_points": self._reverse_points, "show": self._show, "fold_flap": self._fold_flap, "tuck_into_pocket": self._tuck_into_pocket, "fold_points": self._fold_points, "reorient": self._reorient, "show_turn_over": self._show_turn_over, "mark_turn_over": self._mark_turn_over, "export_fold": self._export_fold, "check_creases": self._check_creases,
+            "refold": self._refold, "begin_group": self._begin_group, "end_group": self._end_group,
         }
     # --- argument validation: errors name the builtin and the
     # expected type instead of leaking Python tracebacks ---
@@ -343,6 +353,14 @@ class VM:
     def _face_at(self, pt):
         self._need_state("face_at")
         return self.state.face_region_at(self._pt("face_at", pt))
+    def _bundle_at(self, pt, n=1):
+        """Capture the top n faces at pt by sheet identity (see
+        FaceState.bundle_region_at): the selector keeps naming
+        that bundle after precreases split it, unlike front_at
+        which re-evaluates by place at each use."""
+        self._need_state("bundle_at")
+        return self.state.bundle_region_at(
+            self._pt("bundle_at", pt), n)
     def _vertex(self, pt, tol=2.0):
         self._need_state("vertex")
         return self.state.vertex_near(self._pt("vertex", pt), float(tol))
@@ -351,7 +369,19 @@ class VM:
         return self.state.tip(float(dx), float(dy))
     def _attach_arrow(self, arrow):
         # arrow: (src, dst, kind) or (src, dst, kind, crease_a, crease_b);
-        # a panel may carry several arrows (list)
+        # a panel may carry several arrows (list).  Inside a group
+        # history[-1] is still the pre-group panel (intermediate
+        # operations record no panel), so arrows gather there --
+        # which is why an arrow after a turn_over/rotate inside
+        # the group is an error: its coordinates are in the new
+        # orientation and cannot be drawn on the pre-group shape.
+        if self._group is not None \
+                and self._group["orientation_changed"]:
+            raise ValueError(
+                "group: arrow after turn_over/rotate inside a "
+                "group cannot be drawn on the pre-group panel; "
+                "end the group before the turn, or put the turn "
+                "at the end of the group")
         if self.history:
             name, layers, old = self.history[-1]
             arrows = old if isinstance(old, list) else ([old] if old else [])
@@ -359,6 +389,30 @@ class VM:
             self.history[-1] = (name, layers, arrows)
             self.arrow_lines[len(self.history) - 1] = self._call_line
     def _record(self, name, push=True, arrow=None):
+        if self._group is not None:
+            # Inside a group: the operation has already executed
+            # (and been checked by the engine); it records no
+            # panel.  An annotation arrow gathers on the
+            # pre-group panel like every other group arrow.
+            if arrow is not None:
+                for a in (arrow if isinstance(arrow, list)
+                          else [arrow]):
+                    self._attach_arrow(a)
+            if name == "SHOW":
+                return      # no fresh panel inside a group
+            self._group["ops"] += 1
+            if name in ("TURN_OVER", "TURNED_OVER", "ROTATE"):
+                self._group["orientation_changed"] = True
+            if self._unrecorded_change and name not in (
+                    "SHOW", "ANNOTATE", "KITE_PRECREASE", "PAPER"):
+                self.stale_panel_problems.append(
+                    f"panel {len(self.panel_states)}: state changed "
+                    f"without a panel (reorient) before {name} in "
+                    "a group, so its arrows would be drawn on the "
+                    "pre-change panel -- call show() before "
+                    "begin_group()")
+                self._unrecorded_change = False
+            return
         if push:
             if not hasattr(self, "_states"): self._states = []
             self._states.append(self.state)
@@ -381,6 +435,9 @@ class VM:
         the finished body is coloured and the band is white).  The
         sheet is flipped before the first panel is recorded, so the
         starting orientation is part of panel 1, not an extra step."""
+        if self._group is not None:
+            raise ValueError("paper: cannot start a new sheet "
+                             "inside a group; end_group() first")
         if side not in ("FRONT", "BACK"):
             raise ValueError(f"paper: bad side {side!r} (FRONT or BACK)")
         self.state = FaceState.paper(float(size))
@@ -390,6 +447,9 @@ class VM:
     def _paper_rect(self, width, height, side="FRONT"):
         """Start a rectangular sheet (boat).  Same side convention
         as paper()."""
+        if self._group is not None:
+            raise ValueError("paper_rect: cannot start a new sheet "
+                             "inside a group; end_group() first")
         if side not in ("FRONT", "BACK"):
             raise ValueError(f"paper_rect: bad side {side!r} (FRONT or BACK)")
         self.state = FaceState.paper_rect(float(width), float(height))
@@ -566,20 +626,25 @@ class VM:
         mid = ((src[0] + dst[0]) / 2, (src[1] + dst[1]) / 2)
         d = (dst[0] - src[0], dst[1] - src[1])
         seg = self.state.line_segment_on_paper(
-            (mid[0] - d[1], mid[1] + d[0]), (mid[0] + d[1], mid[1] - d[0]))
+            (mid[0] - d[1], mid[1] + d[0]), (mid[0] + d[1], mid[1] - d[0]),
+            layers)
         self._attach_arrow((src, dst, kind, seg[0], seg[1]))
         self.state = self.state.precrease(src, dst, kind, layers)
         self._record("PRECREASE")
     def _precrease_line(self, a, b, kind="VALLEY", layers="ALL"):
         """Precrease along the explicit line a-b and unfold; the
-        crease segment drawn is a-b clipped to the paper.  No
-        arrow: the line itself is the instruction, so pair it
-        with annotate_arrow if a motion must be shown."""
+        crease segment drawn is a-b clipped to the paper (to the
+        named faces, when layers names a local flap).  No arrow:
+        the line itself is the instruction, so the annotation is
+        a CREASE-only arrow (dashed/dash-dot segment, no curved
+        arrow along it); pair it with annotate_arrow if a motion
+        must be shown."""
         self._need_state("precrease_line")
         a, b = self._pt("precrease_line a", a), self._pt("precrease_line b", b)
         kind = self._kind("precrease_line", kind)
-        seg = self.state.line_segment_on_paper(a, b)
-        self._attach_arrow((seg[0], seg[1], kind, seg[0], seg[1]))
+        seg = self.state.line_segment_on_paper(a, b, layers)
+        self._attach_arrow((seg[0], seg[1], "CREASE", seg[0], seg[1],
+                            1, None, None, kind))
         self.state = self.state.precrease_line(a, b, kind, layers)
         self._record("PRECREASE")
     def _collapse_waterbomb(self, apex, left, right):
@@ -628,17 +693,30 @@ class VM:
     def _split_line(self, a, b, layers="ALL"):
         self.state = self.state.split_line(tuple(a), tuple(b), layers)
         self._record("CREASE")
-    def _petal_fold(self, closed, open_pt, left, right):
-        # lift arrow goes on the previous panel: open point up to closed,
-        # crease is the hinge line A-B (not the arrow's bisector)
+    def _petal_fold(self, closed, open_pt, left, right, layers=None):
+        """Petal fold; layers optionally names the outer+inner
+        walls of a local flap (selector, e.g. union of bundle_at
+        captures), without it the square-base walls are identified
+        by sheet area as before.  Lift arrow on the previous
+        panel: open point to T, where it actually lands (beyond
+        the closed corner -- wani step 7's arrow head is outside
+        the square, past its closed corner), crease is the hinge
+        line A-B (not the arrow's bisector)."""
         import math as _m
-        C, O, L, R = (tuple(map(float, p)) for p in (closed, open_pt, left, right))
+        self._need_state("petal_fold")
+        C, O, L, R = (self._pt("petal_fold", p)
+                      for p in (closed, open_pt, left, right))
         frac = _m.sqrt(2) - 1
         A = (L[0] + (C[0]-L[0])*frac, L[1] + (C[1]-L[1])*frac)
         B = (R[0] + (C[0]-R[0])*frac, R[1] + (C[1]-R[1])*frac)
-        if not (self.history and self.history[-1][2]):
-            self._attach_arrow((O, C, "VALLEY", A, B))
-        self.state = self.state.petal_fold(C, O, L, R)
+        T = (O[0] + (C[0]-O[0]) * _m.sqrt(2),
+             O[1] + (C[1]-O[1]) * _m.sqrt(2))
+        if self._group is not None or not (self.history and self.history[-1][2]):
+            # in a group, an arrow already on the pre-group panel
+            # may belong to an earlier sub-operation, not to this
+            # lift, so the lift arrow is always drawn
+            self._attach_arrow((O, T, "VALLEY", A, B))
+        self.state = self.state.petal_fold(C, O, L, R, layers)
         self._record("PETAL_FOLD")
     def _kite_precrease(self, closed, open_pt, left, right):
         """Panel: kite-fold both side corners to the centre line and
@@ -782,16 +860,127 @@ class VM:
         for src, dst in pairs:
             self.state = self.state.fold_p2p(src, dst, kind, layers, place)
         self._record("FOLD_POINTS")
+    def _refold(self, fixed, toggles, src, dst, kind="VALLEY",
+                place="TOP", above=None):
+        """General local squash/refold (SPEC 22): flip the
+        folded/open state of the hinges named by toggles
+        (original-sheet segments, faces already split along them
+        by precrease), holding the fixed-selected faces in place.
+        Every other face's new position follows by BFS over the
+        hinge graph; an inconsistent toggle set tears the paper
+        and is rejected.  This is the operation collapse_pocket
+        (preliminary-base flap only) and open_pocket_squash
+        (whole pocket to a square) are special cases of: a local
+        pocket squash anywhere in the model is one refold.
+        src -> dst is the arrow, checked to be a material point
+        of a moved face landing at dst; the crease drawn is the
+        current image of the hinge at the start of the first
+        toggle, in the given kind.  place TOP/BOTTOM is where
+        the moved faces land relative to the staying faces, or
+        below(selector)/above(selector) inserts the moved block
+        into the staying stack under/over the named staying
+        faces (a weave between staying layers, wani steps
+        14/17/19; naming a moved face is an error);
+        the order among the moved faces themselves is derived
+        from hinge contact (bundle/wall, pocket axiom, depth,
+        recorded crease kind), not from place.  above is an
+        optional list of original-sheet point pairs
+        [[(x, y), (x, y)], ...] naming a moved face that must
+        land above another moved face where they overlap: the
+        toggle set does not determine the motion path, so a
+        weave the depth convention would choose wrongly (a
+        gusset folding under a nearer flipping face, wani
+        step 7) is named explicitly and checked, never
+        silently dropped."""
+        self._need_state("refold")
+        src = self._pt("refold src", src)
+        dst = self._pt("refold dst", dst)
+        kind = self._kind("refold", kind)
+        if not isinstance(toggles, list):
+            raise TypeError("refold toggles: expected a list of "
+                            "segments [[(x, y), (x, y)], ...] in "
+                            f"original-sheet coordinates, got {toggles!r}")
+        segs = []
+        for t in toggles:
+            if not isinstance(t, (list, tuple)) or len(t) != 2:
+                raise TypeError("refold toggles: each toggle is a "
+                                f"segment [(x, y), (x, y)], got {t!r}")
+            segs.append([self._pt("refold toggle", t[0]),
+                         self._pt("refold toggle", t[1])])
+        above_pairs = []
+        if above is not None:
+            if not isinstance(above, list) or not above:
+                raise TypeError(
+                    "refold above: expected a non-empty list of "
+                    "point pairs [[(x, y), (x, y)], ...] in "
+                    f"original-sheet coordinates, got {above!r}")
+            for t in above:
+                if not isinstance(t, (list, tuple)) or len(t) != 2:
+                    raise TypeError(
+                        "refold above: each pair is "
+                        f"[(x, y), (x, y)], got {t!r}")
+                above_pairs.append(
+                    (self._pt("refold above", t[0]),
+                     self._pt("refold above", t[1])))
+        self.state, info = self.state.refold(
+            fixed, segs, place, src, dst, above=above_pairs)
+        ca, cb = info["crease"]
+        self._attach_arrow((src, dst, kind, ca, cb))
+        self._record("REFOLD")
+    def _begin_group(self):
+        """Start a composite diagram step: operations until
+        end_group() execute (and are checked) one by one, but
+        make one diagram step -- all their arrows gather on the
+        panel showing the shape before the group, and end_group
+        records the single result panel.  Intermediate shapes
+        are not panels, exactly as the intermediate primitive
+        folds of crimp/fold_points are not.  Arrows must
+        therefore be drawable on the pre-group shape (the
+        validator checks arrow tails/heads and crease ends
+        against it and the result), and a turn_over/rotate can
+        only come at the end of the group, after the last
+        arrow.  Groups do not nest."""
+        self._need_state("begin_group")
+        if self._group is not None:
+            raise ValueError(
+                "begin_group: groups do not nest (a group is "
+                f"already open from line {self._group['line']}); "
+                "end_group() first")
+        self._group = {"ops": 0, "orientation_changed": False,
+                       "line": self._call_line}
+    def _end_group(self):
+        """Close a composite diagram step and record its result
+        panel (see begin_group)."""
+        if self._group is None:
+            raise ValueError("end_group: no group is open "
+                             "(begin_group() first)")
+        group, self._group = self._group, None
+        if group["ops"] == 0:
+            raise ValueError(
+                "end_group: empty group (no operation between "
+                f"begin_group() on line {group['line']} and "
+                "end_group())")
+        self._record("GROUP")
     def _reorient(self, deg):
         """Rotate the model in the hand between diagram steps.
         Records no panel; combine with show() on the same line to
         get an operation panel in the new orientation."""
+        if self._group is not None:
+            raise ValueError("reorient: cannot reorient inside a "
+                             "group (the group panel shows the "
+                             "pre-group orientation); end_group() "
+                             "first, then reorient(); show()")
         self.state = self.state.rotate(float(deg))
         self._unrecorded_change = True
     def _show_turn_over(self):
         """Record the current state as a turn-over panel: the symbol
         is drawn on the pre-turn shape, as in the reference, and the
-        following turn_over(..., self.line) records the flipped result."""
+        following turn_over(..., self.line) records the flipped result.
+        Inside a group there is no new panel: the symbol goes on
+        the pre-group panel, as mark_turn_over() does."""
+        if self._group is not None:
+            self._mark_turn_over()
+            return
         self._record("TURN_OVER")
     def _mark_turn_over(self):
         """Draw the turn-over symbol on the current panel (the shape
@@ -832,6 +1021,10 @@ class VM:
         # (original-sheet lines) and the crease record is merged,
         # so fold + undo leaves the same subdivision precrease()
         # leaves.  (The old undo restored the crease-free state.)
+        if self._group is not None:
+            raise ValueError("undo: cannot undo inside a group; "
+                             "end_group() first (undo then undoes "
+                             "the whole group)")
         if len(self._states) < 2: raise RuntimeError("nothing to undo")
         current = self.state
         self._states.pop()
@@ -841,6 +1034,11 @@ class VM:
 
     def run(self):
         self._exec(self.bc["main"], {})
+        if self._group is not None:
+            raise ValueError(
+                "begin_group: group opened on line "
+                f"{self._group['line']} is never closed "
+                "(end_group() missing)")
         return self.state
 
     def _exec(self, code, env):

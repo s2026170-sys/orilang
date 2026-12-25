@@ -12,7 +12,8 @@ import sys
 
 from compiler import run_source
 from layer_order import visible_pieces
-from orilang import render_svg, visible_face_edges
+from orilang import (DIAGRAM_EDGE_STYLE, diagram_edges,
+                     render_svg, shade_fill)
 from validate import validate_source
 
 
@@ -79,39 +80,26 @@ def render_diagram(src, labels, outlines, out, rotate_deg=45, cols=3,
         # visible pieces by the region-wise partial order, same
         # as the SVG (not a painter's algorithm over the list
         # view, which is locally wrong in woven states)
-        for i, piece, depth, has_below in visible_pieces(
+        # fills only; boundaries once, classified (diagram_edges),
+        # same as the SVG -- no piece outlines, no inset outline
+        # per piece, no second visible-edge pass
+        for i, piece, depth, _below in visible_pieces(
                 [layer.poly for layer in state.layers],
                 state.relations):
             layer = state.layers[i]
-            if layer.side == "FRONT":
-                fill = (int(70 + 65 * depth), int(140 + 66 * depth),
-                        int(190 + 45 * depth))
-            else:
-                v = int(205 + 45 * depth)
-                fill = (v, v, v)
+            fill = shade_fill(layer.side, depth)
             screen = [T(R(pt)) for pt in piece]
-            dr.polygon(screen, fill=fill, outline=(34, 34, 34))
-            if has_below:
-                # layer edge line: inset outline inside a visible
-                # piece with another layer under it there
-                gx = sum(pt[0] for pt in screen) / len(screen)
-                gy = sum(pt[1] for pt in screen) / len(screen)
-                if min(math.hypot(gx - x, gy - y)
-                       for x, y in screen) > 7.0:
-                    inset = []
-                    for x, y in screen:
-                        d = math.hypot(gx - x, gy - y) or 1.0
-                        inset.append((x + (gx - x) / d * 4.0,
-                                      y + (gy - y) / d * 4.0))
-                    dr.polygon(inset, outline=(68, 68, 68))
-        # visible face boundaries on top of all fills (same rule
-        # as the SVG: seams between showing faces must not be
-        # painted over, hidden edges stay hidden)
-        for seg in visible_face_edges(
+            dr.polygon(screen, fill=fill, outline=fill)
+        for a, b, kind in diagram_edges(
                 [layer.poly for layer in state.layers],
-                state.relations):
-            dr.line([T(R(seg[0])), T(R(seg[1]))],
-                    fill=(34, 34, 34), width=1)
+                [layer.side for layer in state.layers],
+                state.relations, scale=scale):
+            color, width = DIAGRAM_EDGE_STYLE[kind]
+            rgb = tuple(int(color[i:i + 2], 16) for i in (1, 3, 5)) \
+                if len(color) == 7 else tuple(
+                    int(color[i] * 2, 16) for i in (1, 2, 3))
+            dr.line([T(R(a)), T(R(b))], fill=rgb,
+                    width=max(1, round(width)))
         arrows = arrow if isinstance(arrow, list) else ([arrow] if arrow else [])
         for arrow in arrows:
             srcp, dstp, kind = arrow[0], arrow[1], arrow[2]
@@ -154,6 +142,10 @@ def render_diagram(src, labels, outlines, out, rotate_deg=45, cols=3,
                                 fill=color, width=2)
                     pos += seglen
                     di += 1
+            if kind == "CREASE":
+                # crease-only annotation (precrease_line): dashed
+                # segment above, no curved arrow along it
+                continue
             rs, rd = R(srcp), R(dstp)
             gc = (sum(pt[0] for pt in allpts) / len(allpts),
                   sum(pt[1] for pt in allpts) / len(allpts))

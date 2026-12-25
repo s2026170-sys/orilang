@@ -21,6 +21,7 @@
 paper(100, BACK);                       # 白面を上にして開始
 fold_flap([[(100, 100), (0, 0)]], (0, 100), (100, 0), "ALL", "TOP", VALLEY);
 # 層は面相対に指せる: front_at(点, 枚数) / face_at(点) / orig_rect(...)
+# bundle_at(点, 枚数) は束を原シート同一性で捕捉し、分割後も全片を指す
 # 点も相対に指せる: tip(1, 1) / vertex((99, 101)) / midpoint(a, b)
 tuck_into_pocket((0, 0), (50, 50), (0, 50), (50, 0),
                  orig_rect(50, 0, 100, 50), front_at((31.25, 31.25), 3));
@@ -98,6 +99,22 @@ problems = validate_source(open("examples/accordion.ori2").read())
 panels, vm = panel_records(open("examples/cup.ori2").read())
 # panels[i].name / .line / .state / .arrow
 ```
+
+## ブラウザで実行して画像をダウンロード
+
+自分の手元でプログラムを実行し、折図画像をダウンロードできる
+ローカルWeb画面（Python標準ライブラリのみ、PNG描画だけ Pillow
+があれば使う。無ければSVGのみ）:
+
+```bash
+python3 orilang_server.py            # http://127.0.0.1:8765 を開く
+python3 orilang_server.py --port 9000
+```
+
+例を選ぶかコードを貼って「実行」すると、検証を通った場合だけ
+折図が表示され、PNG / SVG をダウンロードできる。検証を通らない
+プログラムは画像を作らず、エラーを表示する（CLIの既定動作と同じ）。
+127.0.0.1 のみにバインドするので外部には公開されない。
 
 ## ライセンス
 

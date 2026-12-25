@@ -322,6 +322,249 @@ def visible_face_edges(polys, relations=None):
             out.append(seg)
     return out
 
+def _merge_collinear(segs):
+    """Merge touching/overlapping collinear segments (same kind).
+
+    segs: [(a, b, kind)].  A boundary split into fragments by
+    every vertex that touches it is one line in a printed
+    diagram; drawing the fragments separately only adds joints.
+    """
+    groups = {}
+    for a, b, kind in segs:
+        d = (b[0] - a[0], b[1] - a[1])
+        length = math.hypot(*d)
+        if length < 1e-9:
+            continue
+        ux, uy = d[0] / length, d[1] / length
+        if ux < -1e-9 or (abs(ux) <= 1e-9 and uy < 0):
+            ux, uy = -ux, -uy
+        # line identity: direction + signed offset from origin
+        off = -uy * a[0] + ux * a[1]
+        key = (kind, round(ux, 6), round(uy, 6), round(off, 4))
+        t0, t1 = ux * a[0] + uy * a[1], ux * b[0] + uy * b[1]
+        groups.setdefault(key, (ux, uy, off, []))[3].append(
+            (min(t0, t1), max(t0, t1)))
+    out = []
+    for (kind, _ux, _uy, _off), (ux, uy, off, ivs) in groups.items():
+        ivs.sort()
+        merged = []
+        for t0, t1 in ivs:
+            if merged and t0 <= merged[-1][1] + 1e-6:
+                merged[-1][1] = max(merged[-1][1], t1)
+            else:
+                merged.append([t0, t1])
+        for t0, t1 in merged:
+            if t1 - t0 < 1e-9:
+                continue
+            # point at projection t on the line: t*u + off*n,
+            # n = (-uy, ux)
+            out.append(((t0 * ux - off * uy, t0 * uy + off * ux),
+                        (t1 * ux - off * uy, t1 * uy + off * ux),
+                        kind))
+    return out
+
+
+def diagram_edges(polys, sides, relations=None, scale=1.3):
+    """The lines of one diagram panel, each drawn exactly once.
+
+    Returns [(a, b, kind)] in model coordinates, kind one of
+    "silhouette", "step", "seam", "subdiv", "layer".
+
+    Why this exists (2026-12-26, wani panel 19 unreadable):
+    the old drawing stroked every visible piece's outline,
+    then an inset outline inside every piece with a layer
+    under it, then every visible face edge on top.  One real
+    boundary was drawn up to four times, and the inset of a
+    small subdivision fragment put a parallel double line
+    inside it, so a many-layer panel filled with rectangles
+    that mean nothing.  A printed diagram draws each boundary
+    once, at a weight that says what it is:
+
+    - silhouette: footprint boundary (thickest);
+    - step: a flap edge -- the top face on one side continues
+      underneath the top face on the other, so paper overlaps
+      there (medium);
+    - seam: two visible faces abut with different stacks or
+      different sides showing -- a fold line on the surface,
+      e.g. the kabuto peak centre seam (thin);
+    - subdiv: abutting fragments of the same layer (same side,
+      same stack below): a flat crease / subdivision line,
+      drawn faint so precrease patterns stay visible without
+      competing with flap edges;
+    - layer: ONE offset line inside a step or silhouette edge
+      where the stack there is at least two deep, showing the
+      layer under the edge (the double line of a folded edge
+      in printed diagrams).  It is suppressed when another
+      drawn line already runs near-parallel within a few px,
+      which is what turned into meaningless double/triple
+      lines before.
+
+    Boundaries with the same top face on both sides (the
+    visible piece was only split by something underneath)
+    are not drawn at all.  Collinear fragments merge into
+    single segments.  `scale` is screen px per model unit,
+    used only for the layer-line offset and suppression.
+    """
+    from layer_order import stack_at
+    if relations is None:
+        relations = derive_relations_from_order(polys)
+    pieces = visible_pieces(polys, relations)
+    cand = []
+    for _i, piece, _depth, _below in pieces:
+        for k in range(len(piece)):
+            a, b = piece[k], piece[(k + 1) % len(piece)]
+            if math.dist(a, b) > 1e-9:
+                cand.append((a, b))
+    raw = []          # (a, b, kind) before merging
+    layer_cand = []   # offset segments, model coordinates
+    offset = 3.2 / scale          # px -> model units
+    seen = set()
+    for a, b in cand:
+        d = (b[0] - a[0], b[1] - a[1])
+        length = math.hypot(*d)
+        ts = [0.0, 1.0]
+        for c, e in cand:
+            if (max(c[0], e[0]) < min(a[0], b[0]) - 1e-9 or
+                    min(c[0], e[0]) > max(a[0], b[0]) + 1e-9 or
+                    max(c[1], e[1]) < min(a[1], b[1]) - 1e-9 or
+                    min(c[1], e[1]) > max(a[1], b[1]) + 1e-9):
+                continue
+            f = (e[0] - c[0], e[1] - c[1])
+            den = d[0] * f[1] - d[1] * f[0]
+            if abs(den) < 1e-12:
+                if abs(d[0] * (c[1] - a[1])
+                       - d[1] * (c[0] - a[0])) < 1e-9:
+                    for p in (c, e):
+                        t = ((p[0] - a[0]) * d[0]
+                             + (p[1] - a[1]) * d[1]) / (length * length)
+                        if 0 < t < 1:
+                            ts.append(t)
+                continue
+            t = ((c[0] - a[0]) * f[1] - (c[1] - a[1]) * f[0]) / den
+            u = ((c[0] - a[0]) * d[1] - (c[1] - a[1]) * d[0]) / den
+            if 0 < t < 1 and 0 <= u <= 1:
+                ts.append(t)
+        ts = sorted(set(round(t, 9) for t in ts))
+        nx, ny = -d[1] / length, d[0] / length
+        eps = 0.03
+        for t0, t1 in zip(ts, ts[1:]):
+            if t1 - t0 < 1e-9:
+                continue
+            seg = ((a[0] + t0 * d[0], a[1] + t0 * d[1]),
+                   (a[0] + t1 * d[0], a[1] + t1 * d[1]))
+            key = tuple(sorted(
+                ((round(seg[0][0], 6), round(seg[0][1], 6)),
+                 (round(seg[1][0], 6), round(seg[1][1], 6)))))
+            if key in seen:
+                continue
+            seen.add(key)
+            tm = (t0 + t1) / 2
+            mx, my = a[0] + tm * d[0], a[1] + tm * d[1]
+            try:
+                s_pos = stack_at(polys, relations,
+                                 (mx + nx * eps, my + ny * eps))
+                s_neg = stack_at(polys, relations,
+                                 (mx - nx * eps, my - ny * eps))
+            except ValueError:
+                continue
+            if not s_pos or not s_neg:
+                kind = "silhouette"
+                inside, sign = (s_pos, 1) if s_pos else (s_neg, -1)
+                if len(inside) >= 2:
+                    layer_cand.append(
+                        ((seg[0][0] + sign * nx * offset,
+                          seg[0][1] + sign * ny * offset),
+                         (seg[1][0] + sign * nx * offset,
+                          seg[1][1] + sign * ny * offset),
+                         "layer"))
+            elif s_pos[-1] == s_neg[-1]:
+                continue      # split only by something underneath
+            elif s_pos[-1] in s_neg or s_neg[-1] in s_pos:
+                kind = "step"
+                # offset into the flap that lies on top: if the
+                # pos top continues under the neg top, the flap
+                # is on the neg side, and vice versa
+                sign = -1 if s_pos[-1] in s_neg else 1
+                layer_cand.append(
+                    ((seg[0][0] + sign * nx * offset,
+                      seg[0][1] + sign * ny * offset),
+                     (seg[1][0] + sign * nx * offset,
+                      seg[1][1] + sign * ny * offset),
+                     "layer"))
+            elif (sides[s_pos[-1]] == sides[s_neg[-1]]
+                    and s_pos[:-1] == s_neg[:-1]):
+                kind = "subdiv"
+            else:
+                kind = "seam"
+            raw.append((seg[0], seg[1], kind))
+    edges = _merge_collinear(raw)
+    # layer lines: merge fragments, drop short ones, and drop
+    # any that would run near-parallel a few px from a real
+    # boundary (that is the meaningless double line)
+    min_len = 13.0 / scale
+    near = 9.0 / scale
+    for a, b, _kind in _merge_collinear(layer_cand):
+        if math.dist(a, b) < min_len:
+            continue
+        mid = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+        ang = math.atan2(b[1] - a[1], b[0] - a[0])
+        suppressed = False
+        for c, e, kind in edges:
+            if kind == "subdiv":
+                continue
+            # distance from mid to segment c-e
+            f = (e[0] - c[0], e[1] - c[1])
+            fl = math.hypot(*f) or 1.0
+            t = max(0.0, min(1.0, ((mid[0] - c[0]) * f[0]
+                                    + (mid[1] - c[1]) * f[1])
+                             / (fl * fl)))
+            dist = math.dist(mid, (c[0] + t * f[0], c[1] + t * f[1]))
+            if dist >= near:
+                continue
+            dang = abs((ang - math.atan2(f[1], f[0]) + math.pi)
+                       % math.pi)
+            if dang < 0.18 or dang > math.pi - 0.18:
+                # near-parallel neighbour: but the edge this
+                # layer line belongs to is `offset` away, which
+                # is < near; only suppress for a DIFFERENT line
+                # closer than the parent offset would explain
+                if dist < offset - 0.5 / scale or \
+                        dist > offset + 0.5 / scale:
+                    suppressed = True
+                    break
+        if not suppressed:
+            # trim the ends a little so corners stay clean
+            d = (b[0] - a[0], b[1] - a[1])
+            length = math.hypot(*d)
+            trim = min(0.18, 3.0 / scale / length)
+            edges.append(((a[0] + d[0] * trim, a[1] + d[1] * trim),
+                          (b[0] - d[0] * trim, b[1] - d[1] * trim),
+                          "layer"))
+    return edges
+
+
+# stroke per diagram_edges kind: (colour, width px)
+DIAGRAM_EDGE_STYLE = {
+    "silhouette": ("#111", 2.2),
+    "step": ("#222", 1.3),
+    "seam": ("#222", 1.0),
+    "subdiv": ("#8fb0c0", 0.7),
+    "layer": ("#555", 0.9),
+}
+
+
+def shade_fill(side, depth):
+    """Fill colour for a visible piece, depth quantised to
+    three tones: continuous depth painted a many-layer panel
+    in a patchwork of blues that read as extra structure."""
+    q = round(depth * 2) / 2
+    if side == "FRONT":
+        return (int(70 + 65 * q), int(140 + 66 * q),
+                int(190 + 45 * q))
+    v = int(205 + 45 * q)
+    return (v, v, v)
+
+
 def _clip_segment_convex(p, q, poly):
     """Segment p-q clipped to a convex polygon, or None (Cyrus-Beck)."""
     signed = sum(poly[i][0]*poly[(i+1)%len(poly)][1]
@@ -402,43 +645,34 @@ def render_svg(history, cols=3, cell=240, rotate_deg=0.0, labels=None,
         # face there.  Visible pieces partition the footprint, so
         # every point gets its topmost face's colour and shading
         # depth in the local stack.
-        for i, piece, depth, has_below in visible_pieces(
+        # Fills only, no outline: boundaries are drawn once,
+        # classified, by diagram_edges below.  Stroking every
+        # piece outline (plus an inset outline per piece, plus
+        # every visible face edge) drew one boundary up to four
+        # times and filled many-layer panels with meaningless
+        # double lines (wani panel 19, 2026-12-26).
+        for i, piece, depth, _below in visible_pieces(
                 [layer.poly for layer in st.layers], st.relations):
             layer = st.layers[i]
             screen = [T(R(pt)) for pt in piece]
             pts = " ".join(f"{x:.1f},{y:.1f}" for x, y in screen)
-            if layer.side == "FRONT":
-                r, g, b = int(70+65*depth), int(140+66*depth), int(190+45*depth)
-            else:
-                r = g = b = int(205 + 45*depth)
+            r, g, b = shade_fill(layer.side, depth)
             parts.append(f'<polygon points="{pts}" fill="rgb({r},{g},{b})" '
-                         f'stroke="#222" stroke-width="1.3" stroke-linejoin="round"/>')
-            # layer edge line: inset outline inside a visible piece
-            # that has another layer under it there, so stacked
-            # layers read as separate sheets (standard diagram).
-            # Thin sliver pieces get no inset (it would invert).
-            if has_below:
-                gx = sum(pt[0] for pt in screen)/len(screen)
-                gy = sum(pt[1] for pt in screen)/len(screen)
-                if min(math.hypot(gx-x, gy-y) for x, y in screen) > 7.0:
-                    inset = []
-                    for x, y in screen:
-                        d = math.hypot(gx-x, gy-y) or 1.0
-                        inset.append((x + (gx-x)/d*4.0,
-                                      y + (gy-y)/d*4.0))
-                    ipts = " ".join(f"{x:.1f},{y:.1f}" for x, y in inset)
-                    parts.append(f'<polygon points="{ipts}" fill="none" '
-                                 f'stroke="#444" stroke-width="0.9" '
-                                 f'stroke-linejoin="round"/>')
-        # visible face boundaries on top of all fills: a higher
-        # face's fill must not erase the seam between two faces
-        # that both show (kabuto centre peak), and hidden edges
-        # under covering faces stay hidden
-        for seg in visible_face_edges(
-                [layer.poly for layer in st.layers], st.relations):
-            x1, y1 = T(R(seg[0])); x2, y2 = T(R(seg[1]))
+                         f'stroke="rgb({r},{g},{b})" stroke-width="1" '
+                         f'stroke-linejoin="round"/>')
+        # classified boundaries on top of all fills: silhouette
+        # thick, flap step medium, surface seam thin, flat
+        # subdivision faint, one offset layer line where the
+        # stack is at least two deep (diagram_edges)
+        for a, b, kind in diagram_edges(
+                [layer.poly for layer in st.layers],
+                [layer.side for layer in st.layers],
+                st.relations, scale=scale):
+            color, width = DIAGRAM_EDGE_STYLE[kind]
+            x1, y1 = T(R(a)); x2, y2 = T(R(b))
             parts.append(f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" '
-                         f'y2="{y2:.1f}" stroke="#222" stroke-width="1.3"/>')
+                         f'y2="{y2:.1f}" stroke="{color}" '
+                         f'stroke-width="{width}" stroke-linecap="round"/>')
         arrows = arrow if isinstance(arrow, list) else ([arrow] if arrow else [])
         for arrow in arrows:
             src, dst, kind = arrow[0], arrow[1], arrow[2]
@@ -471,6 +705,11 @@ def render_svg(history, cols=3, cell=240, rotate_deg=0.0, labels=None,
                 x1, y1 = T(R(seg[0])); x2, y2 = T(R(seg[1]))
                 parts.append(f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" '
                              f'stroke="{color}" stroke-width="1.8" stroke-dasharray="{dash}"/>')
+            if kind == "CREASE":
+                # crease-only annotation (precrease_line): the
+                # dashed segment above is the whole instruction,
+                # no curved arrow along it
+                continue
             # curved arrow src -> dst, bending toward the paper
             # centroid by default; arrow[5] = -1 bends it outward,
             # away from the centroid (inside-reverse arrows sweep

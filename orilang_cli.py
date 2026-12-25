@@ -20,7 +20,8 @@ import math
 import pathlib
 import sys
 
-from orilang import render_svg, visible_face_edges
+from orilang import (DIAGRAM_EDGE_STYLE, diagram_edges,
+                     render_svg, shade_fill)
 from validate import (clip_segment_to_poly, panel_records,
                       validate_panels, validate_state)
 
@@ -111,18 +112,20 @@ def _write_png(history, out, cols, rotate, cell=240):
                     oy + cell / 2 + 14 - (p[1] - cy) * scale)
 
         draw.text((ox + 10, oy + 8), f"{idx + 1}. {name}", fill=(0, 0, 0))
+        # fills only; boundaries once, classified (diagram_edges)
         for i, piece, depth, _below in visible_pieces(polys, state.relations):
             pts = [T(R(pt)) for pt in piece]
-            if state.layers[i].side == "FRONT":
-                fill = (70 + 65 * depth, 140 + 66 * depth, 190 + 45 * depth)
-            else:
-                v = 205 + 45 * depth
-                fill = (v, v, v)
-            fill = tuple(max(0, min(255, int(c))) for c in fill)
-            draw.polygon(pts, fill=fill, outline=(34, 34, 34), width=1)
-        for seg in visible_face_edges(polys, state.relations):
-            draw.line([T(R(seg[0])), T(R(seg[1]))],
-                      fill=(34, 34, 34), width=1)
+            fill = shade_fill(state.layers[i].side, depth)
+            draw.polygon(pts, fill=fill, outline=fill)
+        for a, b, kind in diagram_edges(
+                polys, [layer.side for layer in state.layers],
+                state.relations, scale=scale):
+            color, width = DIAGRAM_EDGE_STYLE[kind]
+            rgb = tuple(int(color[i:i + 2], 16) for i in (1, 3, 5)) \
+                if len(color) == 7 else tuple(
+                    int(color[i] * 2, 16) for i in (1, 2, 3))
+            draw.line([T(R(a)), T(R(b))], fill=rgb,
+                      width=max(1, round(width)))
         arrows = arrow if isinstance(arrow, list) else ([arrow] if arrow else [])
         for a in arrows:
             src, dst, kind = a[0], a[1], a[2]
@@ -149,6 +152,9 @@ def _write_png(history, out, cols, rotate, cell=240):
                     continue
                 drawn.add(key)
                 _dashed(draw, T(R(seg[0])), T(R(seg[1])), color, 2, dash)
+            if kind == "CREASE":
+                # crease-only annotation (precrease_line)
+                continue
             # curved arrow, dot tail, triangular head (as render_svg)
             rs, rd = R(src), R(dst)
             gc = (sum(pt[0] for pt in allpts) / len(allpts),

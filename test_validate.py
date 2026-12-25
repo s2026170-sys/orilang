@@ -23,7 +23,7 @@ EXPECTED_PANELS = {
     "accordion.ori2": 5, "balloon.ori2": 19, "boat.ori2": 13,
     "crane.ori2": 16, "crane_kohaku.ori2": 19, "cup.ori2": 4,
     "cup2.ori2": 7, "japanese.ori2": 2, "kabuto.ori2": 11,
-    "macros.ori2": 3, "sink_closed.ori2": 9,
+    "macros.ori2": 3, "sink_closed.ori2": 9, "wani.ori2": 23,
 }
 for path in sorted((HERE / "examples").glob("*.ori2")):
     src = path.read_text(encoding="utf-8")

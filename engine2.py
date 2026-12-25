@@ -378,6 +378,81 @@ def narrow_lower_geometry(left, right, bottom, axis):
     return dst, crease_top(L), crease_top(R)
 
 
+def _mat_close(a, b, tol=1e-6):
+    return max(abs(x - y) for x, y in zip(a, b)) <= tol
+
+
+def _edge_overlap(p1, p2, q1, q2):
+    """Collinear overlap segment of edges p1-p2 and q1-q2 in the
+    original sheet, or None.  This is the exact shared segment of
+    two orig faces along those edges: a T-junction (one face's
+    edge is a subsegment of another's) overlaps partially, and
+    faces that only meet at a point do not overlap."""
+    d = (p2[0] - p1[0], p2[1] - p1[1])
+    length = math.hypot(*d)
+    if length < 1e-12 or math.dist(q1, q2) < 1e-12:
+        return None
+    u = (d[0] / length, d[1] / length)
+    for q in (q1, q2):
+        if abs(u[0] * (q[1] - p1[1]) - u[1] * (q[0] - p1[0])) > 1e-7:
+            return None
+    ts = [u[0] * (q[0] - p1[0]) + u[1] * (q[1] - p1[1])
+          for q in (q1, q2)]
+    lo, hi = max(0.0, min(ts)), min(length, max(ts))
+    if hi - lo <= 1e-9:
+        return None
+    return ((p1[0] + u[0] * lo, p1[1] + u[1] * lo),
+            (p1[0] + u[0] * hi, p1[1] + u[1] * hi))
+
+
+def _hinge_segments(faces):
+    """Every hinge of the face graph: (i, j, seg) for faces i, j
+    sharing the original-sheet segment seg.  A pair of faces can
+    share more than one disjoint segment (non-convex pieces);
+    each is its own hinge.  Collinear contiguous pieces of one
+    shared edge (an edge subdivided by a vertex on one side) are
+    merged into one segment."""
+    boxes = [_bbox(f.orig) for f in faces]
+    hinges = []
+    for i in range(len(faces)):
+        for j in range(i + 1, len(faces)):
+            if not _bbox_overlap(boxes[i], boxes[j], tol=1e-7):
+                continue
+            segs = []
+            fi, fj = faces[i].orig, faces[j].orig
+            for a in range(len(fi)):
+                for b in range(len(fj)):
+                    ov = _edge_overlap(fi[a], fi[(a + 1) % len(fi)],
+                                       fj[b], fj[(b + 1) % len(fj)])
+                    if ov is not None:
+                        segs.append(ov)
+            merged = []
+            for seg in segs:
+                for k, old in enumerate(merged):
+                    d = (old[1][0] - old[0][0], old[1][1] - old[0][1])
+                    n = math.hypot(*d)
+                    u = (d[0] / n, d[1] / n)
+                    if any(abs(u[0] * (p[1] - old[0][1])
+                               - u[1] * (p[0] - old[0][0])) > 1e-7
+                           for p in seg):
+                        continue
+                    ts = [u[0] * (p[0] - old[0][0])
+                          + u[1] * (p[1] - old[0][1])
+                          for p in (old[0], old[1], seg[0], seg[1])]
+                    if min(ts[2:]) > max(ts[:2]) + 1e-7 \
+                            or min(ts[:2]) > max(ts[2:]) + 1e-7:
+                        continue        # disjoint: separate hinge
+                    pts = [old[0], old[1], seg[0], seg[1]]
+                    merged[k] = (pts[ts.index(min(ts))],
+                                 pts[ts.index(max(ts))])
+                    break
+                else:
+                    merged.append(seg)
+            for seg in merged:
+                hinges.append((i, j, seg))
+    return hinges
+
+
 class FaceState:
     def __init__(self, faces: list[Face], size: float = 100.0,
                  width=None, height=None, creases=(),
@@ -941,6 +1016,37 @@ class FaceState:
         if not stack: raise ValueError(f"face_at: no face at {pt}")
         i = stack[-1] if which == "TOP" else stack[0]
         return ("SEL", "ORIG_REGION", [list(p) for p in self.faces[i].orig])
+
+    def bundle_region_at(self, pt, n=1):
+        """Capture the top n faces at pt as a selector value.
+
+        Unlike front_at(pt, n), which is evaluated by place every
+        time it is used (so after a precrease splits the bundle,
+        the same expression names only the pieces still covering
+        pt), bundle_at captures the sheet identity of the bundle
+        NOW: the union of the original-sheet regions of the top
+        n faces at pt.  The captured selector therefore keeps
+        naming exactly that piece of paper -- all of its pieces,
+        however often later creases split it, and wherever it
+        moves.  This is face_at generalised from one face to a
+        bundle, and is how a local flap's walls are named once
+        and then precreased and folded (wani steps 6-7)."""
+        if int(n) != n or int(n) < 1:
+            raise ValueError(f"bundle_at: count must be >= 1, got {n}")
+        n = int(n)
+        stack = self.stack_at(pt)
+        if not stack:
+            raise ValueError(f"bundle_at: no layer at {pt}")
+        if n > len(stack):
+            raise ValueError(
+                f"bundle_at: only {len(stack)} layers at {pt}, "
+                f"asked {n}")
+        sels = [("SEL", "ORIG_REGION",
+                 [list(p) for p in self.faces[i].orig])
+                for i in stack[-n:]]
+        if len(sels) == 1:
+            return sels[0]
+        return ("SEL", "UNION", sels)
 
     def _select_layers(self, layers) -> set[int]:
         """Layer selection for fold_selected.
@@ -1584,12 +1690,22 @@ class FaceState:
                 if part: out.append(Face(part, face.mat))
         return self._spawn(out)
 
-    def line_segment_on_paper(self, a, b):
+    def line_segment_on_paper(self, a, b, layers=None):
         """Farthest pair of points where line a-b meets the paper
-        union: the crease segment to draw for a precrease."""
+        union: the crease segment to draw for a precrease.  With
+        layers, only the named faces count: a crease made in one
+        local flap must be drawn on that flap, not extended along
+        its line across the rest of the model (wani step 6 fan
+        creases end at the square's open corner, they do not run
+        across the white square)."""
         a, b = tuple(map(float, a)), tuple(map(float, b))
+        if layers is None or layers == "ALL":
+            faces = self.faces
+        else:
+            sel = self._select_layers(layers)
+            faces = [self.faces[i] for i in sorted(sel)]
         pts = []
-        for face in self.faces:
+        for face in faces:
             poly = face.folded
             for i in range(len(poly)):
                 e0, e1 = poly[i], poly[(i + 1) % len(poly)]
@@ -1623,7 +1739,10 @@ class FaceState:
         a, b = tuple(map(float, a)), tuple(map(float, b))
         if math.dist(a, b) < 1e-9:
             raise ValueError("precrease: degenerate crease line")
-        self.line_segment_on_paper(a, b)  # crease must lie on paper
+        # crease must lie on the paper it is made in: with a layer
+        # selector, on the named faces (a crease that misses the
+        # named flap entirely is an error, not a silent no-op)
+        self.line_segment_on_paper(a, b, layers)
         sel = self._select_layers(layers)
         out, recorded = [], list(self.creases)
         for i, face in enumerate(self.faces):
@@ -2069,6 +2188,921 @@ class FaceState:
                                          base=creases)
         return self._spawn(faces, creases=creases), info
 
+    def refold(self, fixed, toggles, place="TOP", src=None, dst=None,
+               above=()):
+        """General local squash/refold: flip the folded/open state
+        of named hinges, holding named faces fixed (SPEC 22).
+
+        fixed is a face selector (front_at / back_at / union /
+        orig_rect / ...): those faces keep their current
+        transform exactly.  toggles is a list of original-sheet
+        segments [[a, b], ...]; each segment must be exactly a
+        union of whole hinges (shared edges of adjacent faces),
+        so faces must already be split along it (precrease) --
+        a toggle crossing an unsplit face, ending in the middle
+        of a hinge, or matching no hinge is an error, never
+        silently ignored.
+
+        Every hinge of a flat state is either flat (the two faces
+        have the same transform) or folded (the neighbour's
+        transform is this face's composed with reflection across
+        the shared segment in the original sheet).  A bent hinge
+        (neither) is not a flat state and is rejected.  The new
+        transform of every face is derived by BFS over the hinge
+        graph from the fixed faces: across a hinge that ends up
+        flat the neighbour takes the same transform, across one
+        that ends up folded it takes the reflection composition,
+        where toggled hinges flip their state and the rest keep
+        it.  Two paths assigning different transforms to one face
+        (tearing), a fixed face being forced to move, or a face
+        unreachable from the fixed faces are all errors.  Area
+        conservation, hinge coincidence, rigidity, and the
+        flipped/kept status of every hinge are checked explicitly
+        on the result, not merely trusted from the construction.
+
+        Layer order: staying faces (transform unchanged, fixed or
+        not) keep their relations exactly; moved faces land above
+        every staying face (place="TOP"), below every staying
+        face (place="BOTTOM"), or inserted into the staying
+        stack below/above the staying faces a selector names
+        (place=below(selector) / above(selector), as in
+        fold_flap: a squash whose moved paper weaves between
+        staying layers, e.g. wani step 14, where the upper body
+        lands over the white diamond material but under the
+        staying faces above it).  The named faces must all stay;
+        naming a moved face or no face is an error.  This is
+        expressed by list order through _transition_relations.
+        Place says nothing about the
+        order among moved faces themselves, and that order is
+        where a local squash weaves: part of the moved paper can
+        end up over another moved part while both land on the
+        same side of the staying paper.  It is derived from
+        hinge-contact constraints, in priority order, then
+        topologically sorted:
+
+        1. Bundle/wall rule.  Moved faces joined by non-toggled
+           hinges form components.  A component hanging off a
+           single toggled hinge line moves as a rigid bundle:
+           its internal mountain/valley kinds are preserved, so
+           a pair that overlapped before reverses iff it flips
+           over.  A component attached along several hinge lines
+           cannot move rigidly -- its internal hinges open
+           during the refold and refold the other way (a pocket
+           wall opening), flipping their kinds, so the pair
+           reverses iff it does not flip over.
+        2. Pocket axiom.  A face whose interior crosses the
+           segment of a hinge that ends up folded cannot lie
+           between that hinge's two walls near the crossing
+           (it would pierce the fold).  If place, the old
+           staying order, or rule 1 already puts the crossing
+           face above (below) one wall, it is above (below)
+           the other wall too; that derived constraint can
+           order a same-depth moved pair that no other rule
+           touches.  A crossing face forced between the walls
+           by rules 1-2 and place is rejected, not silently
+           ordered wrong.  If neither wall relation is known,
+           the crossing face goes on the place side of both
+           walls, adjusted by hinge-graph depth (a shallower
+           crossing face is the underside of the moved bundle).
+        3. Depth.  A pair that newly overlaps at different
+           hinge-graph depths puts the face farther from the
+           staying faces on top of the nearer one, whichever
+           side of the staying paper the moved paper lands
+           on: place governs moved-vs-staying, but inside the
+           moved assembly the farther face is the one that
+           folds over the nearer (wani step 5 lands BOTTOM
+           yet its deeper triangle stays over the shallower
+           one that flips under it).  A rigid bundle flipping
+           behind the staying paper is rule 1's case, not
+           this one: its internal order reverses there.
+           These constraints yield to rules 1-2 and are
+           dropped if they would put a face between pocket
+           walls.
+        4. Recorded crease contact.  A toggled hinge that folds
+           shut (flat -> folded) between two moved faces at
+           the same depth, where rule 3 is silent, brings
+           together the sheet surfaces its recorded kind names:
+           valley sheet = FRONT surfaces touch, so the face
+           showing BACK is uppermost; mountain sheet = BACK
+           surfaces touch, so the face showing FRONT is
+           uppermost.  This is the precrease direction doing
+           the work in a squash (wani step 4's diagonal, step
+           5's y=75 segment).  It yields to rules 1-3: the
+           preliminary-base squash folds its midline shut
+           against its recorded kind because the deeper flap
+           folds over the shallower one, and a component that
+           opens can likewise refold a crease the other way;
+           the reversal is then auto-recorded.  A shut hinge
+           against a staying face is governed by place instead
+           (folding a bundle behind the staying paper reverses
+           its crease on purpose).  Same-depth pairs with no
+           hinge contact are left to the topological tie-break
+           (old list order).
+
+        A cycle in the mandatory constraints is a woven moved
+        bundle, which list order cannot express; it is rejected
+        instead of silently ordering one region wrong.  The
+        motion path is not fully determined by the toggle set,
+        so the rigid-bundle vs opening-wall rule is the stated
+        convention for the two cases.
+
+        above is an optional list of (orig_pt, orig_pt) pairs
+        naming, by original-sheet points inside the two faces,
+        a moved face that must land above another moved face
+        where they overlap.  The toggle set does not determine
+        the motion path, and the depth convention above chooses
+        the wrong weave when a gusset folds under a nearer face
+        that flips over it (wani step 7: the side gussets land
+        under the central tip they are hinged to, although they
+        are deeper in the hinge graph).  An explicit above pair
+        is therefore a mandatory constraint, checked against
+        the bundle rule and the pocket axiom (a conflict is an
+        error, never silently dropped); the soft depth and
+        recorded-contact rules yield to it.  Naming a staying
+        face, a point in no face or on a face boundary, or a
+        pair that does not overlap in the new state is an
+        error: place already governs moved-vs-staying, and a
+        constraint that orders nothing must not pass silently.
+
+        src/dst, when given, are the diagram arrow: src must be a
+        material point of a moved face and dst where that point
+        lands.  Returns (new_state, info); info["crease"] is the
+        current image of the hinge segment at the start of the
+        first toggle (the crease to draw), info["moved"] /
+        info["staying"] the old face indices, info["depth"] the
+        hinge-graph distance of each moved face from the staying
+        faces, info["toggled"] the toggled (i, j, seg) hinges."""
+        place_sel = None
+        if isinstance(place, tuple):
+            if len(place) != 3 or place[0] != "PLACE" \
+                    or place[1] not in ("BELOW", "ABOVE"):
+                raise ValueError(f"refold: bad place {place!r}")
+            place_sel = place
+            place = "TOP" if place[1] == "ABOVE" else "BOTTOM"
+        elif place not in ("TOP", "BOTTOM"):
+            raise ValueError(f"refold: place must be TOP, BOTTOM, "
+                             f"below(selector) or above(selector), "
+                             f"got {place!r}")
+        try:
+            fixed_sel = self._select_layers(fixed)
+        except ValueError as e:
+            raise ValueError(f"refold fixed: {e}") from e
+        if not fixed_sel:
+            raise ValueError("refold: fixed selector selects no faces; "
+                             "name the faces that stay put")
+        if not toggles:
+            raise ValueError("refold: no toggles given; name the "
+                             "hinge segments whose folded/open "
+                             "state flips")
+        toggle_segs = []
+        for t in toggles:
+            try:
+                a, b = (tuple(map(float, p)) for p in t)
+            except (TypeError, ValueError) as e:
+                raise ValueError(f"refold: toggle {t!r} is not a "
+                                 "segment [[x, y], [x, y]] in "
+                                 "original-sheet coordinates") from e
+            if len(a) != 2 or len(b) != 2:
+                raise ValueError(f"refold: toggle {t!r} is not a "
+                                 "segment [[x, y], [x, y]] in "
+                                 "original-sheet coordinates")
+            if math.dist(a, b) < 1e-9:
+                raise ValueError(f"refold: degenerate toggle {t!r}")
+            toggle_segs.append((a, b))
+
+        hinges = _hinge_segments(self.faces)
+
+        def hinge_status(mats, i, j, seg):
+            if _mat_close(mats[i], mats[j]):
+                return "flat"
+            if _mat_close(mats[j],
+                          compose(mats[i], reflect_mat(seg[0], seg[1]))):
+                return "folded"
+            return None
+
+        old_mats = [f.mat for f in self.faces]
+        status_old = []
+        for i, j, seg in hinges:
+            st = hinge_status(old_mats, i, j, seg)
+            if st is None:
+                raise ValueError(
+                    f"refold: hinge between faces {i} and {j} along "
+                    f"{seg} is neither flat nor folded (bent hinge); "
+                    "refold needs a flat state")
+            status_old.append(st)
+
+        # Match toggles to hinges: a toggle must be covered by
+        # whole hinges, and must not cut a hinge in two.
+        toggled = set()
+        first_hinge = None
+        for a, b in toggle_segs:
+            d = (b[0] - a[0], b[1] - a[1])
+            length = math.hypot(*d)
+            u = (d[0] / length, d[1] / length)
+            intervals, matched = [], []
+            for hi, (i, j, seg) in enumerate(hinges):
+                if any(abs(u[0] * (p[1] - a[1])
+                           - u[1] * (p[0] - a[0])) > 1e-6
+                       for p in seg):
+                    continue
+                ts = [u[0] * (p[0] - a[0]) + u[1] * (p[1] - a[1])
+                      for p in seg]
+                lo, hi_t = max(0.0, min(ts)), min(length, max(ts))
+                if hi_t - lo <= 1e-9:
+                    continue
+                if min(ts) < -1e-6 or max(ts) > length + 1e-6:
+                    raise ValueError(
+                        f"refold: toggle {(a, b)} cuts the hinge "
+                        f"{seg} between faces {i} and {j}; split "
+                        "the faces at the toggle endpoints first "
+                        "(precrease)")
+                intervals.append((lo, hi_t))
+                matched.append(hi)
+            if not matched:
+                raise ValueError(
+                    f"refold: toggle {(a, b)} does not match any "
+                    "hinge; faces must be split along it first "
+                    "(precrease), in original-sheet coordinates")
+            covered = 0.0
+            for lo, hi_t in sorted(intervals):
+                if lo > covered + 1e-6:
+                    raise ValueError(
+                        f"refold: toggle {(a, b)} is not covered "
+                        "by hinges (gap in the middle); faces "
+                        "must be split along the whole toggle "
+                        "first (precrease)")
+                covered = max(covered, hi_t)
+            if covered < length - 1e-6:
+                raise ValueError(
+                    f"refold: toggle {(a, b)} is not covered by "
+                    "hinges (an end lies inside a face); faces "
+                    "must be split along the whole toggle first "
+                    "(precrease)")
+            for hi in matched:
+                if hi in toggled:
+                    i, j, seg = hinges[hi]
+                    raise ValueError(
+                        f"refold: hinge {seg} between faces {i} "
+                        f"and {j} is toggled more than once")
+                toggled.add(hi)
+            if first_hinge is None:
+                # the hinge covering the start of the first toggle:
+                # its current image is the crease drawn for the arrow
+                start = [hi for hi, (lo, _h) in zip(matched, intervals)
+                         if lo <= 1e-6]
+                first_hinge = start[0] if start else matched[0]
+
+        # BFS from the fixed faces over the hinge graph.
+        adjacency = [[] for _ in self.faces]
+        for hi, (i, j, seg) in enumerate(hinges):
+            new_status = status_old[hi]
+            if hi in toggled:
+                new_status = ("folded" if new_status == "flat"
+                              else "flat")
+            adjacency[i].append((j, seg, new_status))
+            adjacency[j].append((i, seg, new_status))
+        new_mats = [None] * len(self.faces)
+        queue = []
+        for i in sorted(fixed_sel):
+            new_mats[i] = old_mats[i]
+            queue.append(i)
+        while queue:
+            i = queue.pop(0)
+            for j, seg, new_status in adjacency[i]:
+                cand = (new_mats[i] if new_status == "flat" else
+                        compose(new_mats[i],
+                                reflect_mat(seg[0], seg[1])))
+                if new_mats[j] is None:
+                    new_mats[j] = cand
+                    queue.append(j)
+                elif not _mat_close(new_mats[j], cand):
+                    raise ValueError(
+                        f"refold: inconsistent toggles: face {j} "
+                        "would need two different positions "
+                        f"(reached across hinge {seg}); the toggle "
+                        "set tears the paper or forces a fixed "
+                        "face to move")
+        unreached = [i for i, m in enumerate(new_mats) if m is None]
+        if unreached:
+            raise ValueError(
+                f"refold: faces {unreached} are not reached from "
+                "the fixed faces through hinges")
+        moved = [i for i in range(len(self.faces))
+                 if not _mat_close(new_mats[i], old_mats[i])]
+        staying = [i for i in range(len(self.faces))
+                   if i not in set(moved)]
+        # Insertion position of the moved block in the staying
+        # stack (list order): TOP = above all staying, BOTTOM =
+        # below all, below/above(selector) = just below the
+        # lowest / above the highest named staying face.
+        staying_pos = {face: idx for idx, face in enumerate(staying)}
+        if place_sel is None:
+            insert_pos = len(staying) if place == "TOP" else 0
+        else:
+            try:
+                named = self._select_layers(place_sel[2])
+            except ValueError as e:
+                raise ValueError(f"refold place: {e}") from e
+            if not named:
+                raise ValueError("refold place: selector selects "
+                                 "no faces")
+            bad = sorted(named & set(moved))
+            if bad:
+                raise ValueError(
+                    f"refold place: selector names moved faces "
+                    f"{bad}; below/above must name staying faces "
+                    "the moved paper lands under/over")
+            positions = [staying_pos[i] for i in named]
+            insert_pos = (min(positions) if place_sel[1] == "BELOW"
+                          else max(positions) + 1)
+        if not moved:
+            raise ValueError("refold: toggles move nothing")
+
+        # Explicit checks on the constructed state.
+        new_faces_by_old = [Face(f.orig, new_mats[i])
+                            for i, f in enumerate(self.faces)]
+        total = sum(area(f.folded) for f in new_faces_by_old)
+        if abs(total - self.area) > 1e-6:
+            raise ValueError(f"refold: face area {total} != sheet "
+                             f"area {self.area}")
+        for i, f in enumerate(new_faces_by_old):
+            a_, b_, c_, d_, _e, _f = f.mat
+            if (abs(a_ * a_ + c_ * c_ - 1) > 1e-6
+                    or abs(b_ * b_ + d_ * d_ - 1) > 1e-6
+                    or abs(a_ * b_ + c_ * d_) > 1e-6
+                    or abs(abs(a_ * d_ - b_ * c_) - 1) > 1e-6):
+                raise ValueError(f"refold: face {i} transform is "
+                                 "not rigid (paper stretched)")
+        for hi, (i, j, seg) in enumerate(hinges):
+            p = [apply(new_mats[i], seg[0]), apply(new_mats[i], seg[1])]
+            q = [apply(new_mats[j], seg[0]), apply(new_mats[j], seg[1])]
+            gap = min(max(math.dist(p[0], q[0]), math.dist(p[1], q[1])),
+                      max(math.dist(p[0], q[1]), math.dist(p[1], q[0])))
+            if gap > 1e-6:
+                raise ValueError(
+                    f"refold: hinge between faces {i} and {j} "
+                    f"would tear (shared edge lands {gap:.3f} apart)")
+            expect = status_old[hi]
+            if hi in toggled:
+                expect = "folded" if expect == "flat" else "flat"
+            if hinge_status(new_mats, i, j, seg) != expect:
+                raise ValueError(
+                    f"refold: hinge between faces {i} and {j} did "
+                    f"not end up {expect}")
+
+        if (src is None) != (dst is None):
+            raise ValueError("refold: src and dst must be given "
+                             "together (the arrow)")
+        if src is not None:
+            src = tuple(map(float, src))
+            dst = tuple(map(float, dst))
+            if math.dist(src, dst) < 1e-9:
+                raise ValueError("refold: arrow src and dst coincide")
+            lands = any(
+                self._contains(self.faces[i].folded, src)
+                and math.dist(
+                    apply(compose(new_mats[i], invert(old_mats[i])),
+                          src), dst) <= 1e-4
+                for i in moved)
+            if not lands:
+                raise ValueError(
+                    f"refold: arrow {src} -> {dst} is not a "
+                    "material point of a moved face landing at "
+                    "dst; name a point that actually travels there")
+
+        # Layer order among moved faces: constraints + topo sort.
+        depth = {i: 0 for i in staying}
+        frontier = list(staying)
+        while frontier:
+            nxt = []
+            for i in frontier:
+                for j, _seg, _st in adjacency[i]:
+                    if j not in depth:
+                        depth[j] = depth[i] + 1
+                        nxt.append(j)
+            frontier = nxt
+        old_polys = [f.folded for f in self.faces]
+        new_polys = [f.folded for f in new_faces_by_old]
+        hinge_by_pair = {}
+        for hi, (i, j, seg) in enumerate(hinges):
+            hinge_by_pair.setdefault((i, j), []).append(hi)
+
+        def det_sign(m):
+            return 1 if m[0] * m[3] - m[1] * m[2] > 0 else -1
+
+        # Components of moved faces joined by non-toggled hinges,
+        # and how many distinct toggled hinge lines attach each
+        # component to the rest of the model.  One line: the
+        # component can swing as a rigid bundle, internal kinds
+        # preserved.  Several lines: it must open during the
+        # refold (pocket wall), internal kinds flip.
+        comp_adj = {i: [] for i in moved}
+        for hi, (i, j, _seg) in enumerate(hinges):
+            if hi not in toggled and i in comp_adj and j in comp_adj:
+                comp_adj[i].append(j)
+                comp_adj[j].append(i)
+        comp = {}
+        for start in moved:
+            if start in comp:
+                continue
+            cid = len(set(comp.values()))
+            stack = [start]
+            comp[start] = cid
+            while stack:
+                i = stack.pop()
+                for j in comp_adj[i]:
+                    if j not in comp:
+                        comp[j] = cid
+                        stack.append(j)
+        attach_lines = {}
+        for hi in toggled:
+            i, j, seg = hinges[hi]
+            for f in (i, j):
+                if f not in comp:
+                    continue
+                d = (seg[1][0] - seg[0][0], seg[1][1] - seg[0][1])
+                n = math.hypot(*d)
+                u = (d[0] / n, d[1] / n)
+                if u[0] < -1e-12 or (abs(u[0]) <= 1e-12 and u[1] < 0):
+                    u = (-u[0], -u[1])
+                offset = -u[1] * seg[0][0] + u[0] * seg[0][1]
+                key = (round(u[0], 6), round(u[1], 6),
+                       round(offset, 6))
+                attach_lines.setdefault(comp[f], set()).add(key)
+
+        def bundle_top(i, j, sample):
+            # Top face of the pair before, from the region-wise
+            # relations at sample (list order breaks undecided
+            # ties).  The top identity changes iff exactly one
+            # of (the pair flips over, its mountain/valley kind
+            # flips) happens; the kind flips iff the component
+            # is attached along several hinge lines and must
+            # open during the refold.
+            above = self.above_at(i, j, sample)
+            top = max(i, j) if above is None else (i if above else j)
+            flips_over = det_sign(new_mats[top]) \
+                != det_sign(old_mats[top])
+            kind_flips = len(attach_lines.get(comp[i], ())) != 1
+            if flips_over != kind_flips:
+                top = j if top == i else i
+            return top
+
+        below_of = {i: set() for i in moved}   # faces below i
+        above_of = {i: set() for i in moved}   # faces above i
+
+        def reaches(src, dst):
+            seen, stack = set(), [src]
+            while stack:
+                cur = stack.pop()
+                if cur == dst:
+                    return True
+                if cur in seen:
+                    continue
+                seen.add(cur)
+                stack.extend(above_of[cur])
+            return False
+
+        def add_constraint(below, above, mandatory):
+            if below in below_of[above]:
+                return False
+            if reaches(above, below):
+                if mandatory:
+                    raise ValueError(
+                        f"refold: moved faces {below} and {above} "
+                        "have a cyclic layer order (woven bundle); "
+                        "place TOP/BOTTOM list order cannot "
+                        "express it -- split the refold or name "
+                        "the weave with a more specific operation")
+                return False  # soft rule yields to mandatory rules
+            below_of[above].add(below)
+            above_of[below].add(above)
+            return True
+
+        def snapshot_constraints():
+            return ({i: set(s) for i, s in below_of.items()},
+                    {i: set(s) for i, s in above_of.items()})
+
+        def restore_constraints(snap):
+            below_of.clear()
+            below_of.update({i: set(s) for i, s in snap[0].items()})
+            above_of.clear()
+            above_of.update({i: set(s) for i, s in snap[1].items()})
+
+        moved_set, staying_set = set(moved), set(staying)
+
+        # Pocket triples: (wall_i, wall_j, crossing_k, seg,
+        # sample) for every hinge that ends up folded and every
+        # face k whose interior crosses that hinge's segment in
+        # the new state.  Such a k cannot lie between the walls
+        # near the crossing.  The sample point sits just inside
+        # the walls' overlap, inside k, next to the crossing.
+        def crossing_midpoint(p, q, poly):
+            d = (q[0] - p[0], q[1] - p[1])
+            seg_len = math.hypot(*d)
+            ts = [0.0, 1.0]
+            for a in range(len(poly)):
+                b = poly[(a + 1) % len(poly)]
+                e = (b[0] - poly[a][0], b[1] - poly[a][1])
+                den = d[0] * e[1] - d[1] * e[0]
+                if abs(den) < 1e-12:
+                    continue
+                t = ((poly[a][0] - p[0]) * e[1]
+                     - (poly[a][1] - p[1]) * e[0]) / den
+                u = ((poly[a][0] - p[0]) * d[1]
+                     - (poly[a][1] - p[1]) * d[0]) / den
+                if 0.0 < t < 1.0 and -1e-9 <= u <= 1.0 + 1e-9:
+                    ts.append(t)
+            best = None
+            for t0, t1 in zip(sorted(set(ts)), sorted(set(ts))[1:]):
+                if (t1 - t0) * seg_len <= 1e-7:
+                    continue
+                tm = (t0 + t1) / 2
+                mid = (p[0] + tm * d[0], p[1] + tm * d[1])
+                if not _point_in_poly(mid, poly):
+                    continue
+                # interior crossing, not the segment running
+                # along k's boundary (a wall edge, not a pierce)
+                dist_b = min(
+                    abs((poly[a + 1 if a + 1 < len(poly) else 0][0]
+                         - poly[a][0]) * (mid[1] - poly[a][1])
+                        - (poly[a + 1 if a + 1 < len(poly) else 0][1]
+                           - poly[a][1]) * (mid[0] - poly[a][0]))
+                    / max(math.dist(
+                        poly[a],
+                        poly[a + 1 if a + 1 < len(poly) else 0]),
+                        1e-12)
+                    for a in range(len(poly)))
+                if dist_b <= 1e-7:
+                    continue
+                if best is None or (t1 - t0) > best[0]:
+                    best = (t1 - t0, mid)
+            return best[1] if best else None
+
+        pocket_triples = []
+        for hi, (i, j, seg) in enumerate(hinges):
+            new_status = status_old[hi]
+            if hi in toggled:
+                new_status = ("folded" if new_status == "flat"
+                              else "flat")
+            if new_status != "folded":
+                continue
+            inter = _intersection(new_polys[i], new_polys[j])
+            if not inter or _poly_area(inter) <= 1e-9:
+                continue
+            p = apply(new_mats[i], seg[0])
+            q = apply(new_mats[i], seg[1])
+            cen = _centroid(inter)
+            for k in range(len(self.faces)):
+                if k in (i, j):
+                    continue
+                m = crossing_midpoint(p, q, new_polys[k])
+                if m is None:
+                    continue
+                sample = m
+                for frac in (0.01, 0.001, 0.1, 0.0001):
+                    cand = (m[0] + frac * (cen[0] - m[0]),
+                            m[1] + frac * (cen[1] - m[1]))
+                    if all(_point_in_poly(cand, new_polys[t])
+                           for t in (i, j, k)):
+                        sample = cand
+                        break
+                pocket_triples.append((i, j, k, seg, sample))
+
+        def known_above(a, b, sample):
+            """True/False if the constraints so far (bundle,
+            pocket derivations, recorded contact, depth) plus
+            place (moved vs staying) plus the old relations
+            (staying vs staying) already order a above/below b
+            at sample; None if undecided."""
+            if a == b:
+                return None
+            a_moved, b_moved = a in moved_set, b in moved_set
+            if a_moved and b_moved:
+                if reaches(b, a):
+                    return True
+                if reaches(a, b):
+                    return False
+                return None
+            if a_moved != b_moved:
+                stay = b if a_moved else a
+                moved_above = staying_pos[stay] < insert_pos
+                return moved_above if a_moved else not moved_above
+            return self.above_at(a, b, sample)
+
+        def propagate_pocket():
+            """Derive moved/moved orders from the pocket axiom
+            until fixpoint; raise if a crossing face is forced
+            between the walls by what is already known."""
+            changed = True
+            while changed:
+                changed = False
+                for i, j, k, seg, sample in pocket_triples:
+                    ki = known_above(k, i, sample)
+                    kj = known_above(k, j, sample)
+                    if ki is not None and kj is not None:
+                        if ki != kj:
+                            raise ValueError(
+                                f"refold: face {k} would lie "
+                                f"between pocket walls {i} and {j} "
+                                f"at hinge {seg}, crossing the "
+                                "fold; place, the staying order, "
+                                "and the bundle/contact rules "
+                                "force it there -- split the "
+                                "refold or change place")
+                        continue
+                    # k is on a known side of one wall, so it is
+                    # on the same side of the other wall.  Only
+                    # a moved/moved pair can still be undecided
+                    # here (place and the old relations decide
+                    # the rest), and that is the derivation
+                    # place alone could not make.
+                    for wall, known, other in ((i, ki, j),
+                                               (j, kj, i)):
+                        if known is None or k not in moved_set \
+                                or other not in moved_set:
+                            continue
+                        if known:
+                            changed |= add_constraint(other, k, True)
+                        else:
+                            changed |= add_constraint(k, other, True)
+
+        depth_constraints = []
+        for x in range(len(moved)):
+            for y in range(x + 1, len(moved)):
+                i, j = moved[x], moved[y]
+                inter_new = _intersection(new_polys[i], new_polys[j])
+                if not inter_new or _poly_area(inter_new) <= 1e-9:
+                    continue
+                pair = (min(i, j), max(i, j))
+                his = hinge_by_pair.get(pair, [])
+                folded_hinge = [hi for hi in his
+                                if hinge_status(new_mats, i, j,
+                                                hinges[hi][2])
+                                == "folded"]
+                inter_old = _intersection(old_polys[i], old_polys[j])
+                old_overlap = bool(inter_old) \
+                    and _poly_area(inter_old) > 1e-9
+                if folded_hinge and not any(hi in toggled
+                                             for hi in folded_hinge):
+                    # Hinge stays folded.  Sample the old top
+                    # face near the hinge, inside the old overlap.
+                    seg = hinges[folded_hinge[0]][2]
+                    hmid = apply(old_mats[i],
+                                 ((seg[0][0] + seg[1][0]) / 2,
+                                  (seg[0][1] + seg[1][1]) / 2))
+                    cen = _centroid(inter_old) if old_overlap else hmid
+                    sample = (hmid[0] + 0.01 * (cen[0] - hmid[0]),
+                              hmid[1] + 0.01 * (cen[1] - hmid[1]))
+                    top = bundle_top(i, j, sample)
+                    add_constraint(j if top == i else i, top, True)
+                elif old_overlap and comp[i] == comp[j] \
+                        and _mat_close(
+                            compose(invert(old_mats[i]), old_mats[j]),
+                            compose(invert(new_mats[i]),
+                                    new_mats[j])):
+                    # Overlapped before, same component, relative
+                    # transform unchanged: bundle/wall rule.
+                    top = bundle_top(i, j, _centroid(inter_old))
+                    add_constraint(j if top == i else i, top, True)
+                elif depth[i] != depth[j]:
+                    # Newly overlapping pair: the face farther
+                    # from the staying faces folds over the
+                    # nearer one inside the moved assembly,
+                    # whichever side of the staying paper the
+                    # assembly lands on (place is moved-vs-
+                    # staying only; a rigid bundle flipping
+                    # behind is the bundle rule above, whose
+                    # internal order reverses).  Same-depth
+                    # pairs get no depth constraint; recorded
+                    # crease contact below orders them.
+                    deeper = i if depth[i] > depth[j] else j
+                    shallower = j if deeper == i else i
+                    top, below = deeper, shallower
+                    # a toggled hinge folding shut is a stronger
+                    # depth signal than a plain new overlap
+                    strength = abs(depth[i] - depth[j]) \
+                        + (10 if folded_hinge else 0)
+                    depth_constraints.append(
+                        (-strength, i, j, below, top))
+        # Rule 2 (pocket axiom) on top of rule 1 (bundle/wall,
+        # added in the pair loop above) and place: this orders
+        # moved pairs that share a depth and no hinge, e.g. the
+        # wani step-4 top band over the squashed triangle --
+        # the band lands above the staying wall (place TOP),
+        # so it cannot sit under the moved wall either.
+        propagate_pocket()
+        # Explicit above pairs: mandatory weave constraints the
+        # program names because the toggle set does not
+        # determine the motion path (see the docstring).  They
+        # are checked against rules 1-2 above -- a conflict
+        # raises through add_constraint/propagate_pocket --
+        # and the soft depth/recorded rules below yield to
+        # them.  Each point must lie strictly inside exactly
+        # one moved face's original polygon, and the pair must
+        # overlap in the new state, so a constraint that
+        # orders nothing cannot pass silently.
+        for pair in above or ():
+            try:
+                pt_above, pt_below = (tuple(map(float, p))
+                                      for p in pair)
+            except (TypeError, ValueError):
+                raise ValueError(
+                    f"refold: above pair {pair!r} is not "
+                    "[(x, y), (x, y)] original-sheet points")
+            named = []
+            for pt in (pt_above, pt_below):
+                hits = []
+                for i, f in enumerate(self.faces):
+                    if not self._contains(f.orig, pt):
+                        continue
+                    # strictly inside: not on a face boundary,
+                    # where the point would name several faces
+                    on_edge = False
+                    for a in range(len(f.orig)):
+                        p, q = f.orig[a], f.orig[
+                            (a + 1) % len(f.orig)]
+                        d = (q[0] - p[0], q[1] - p[1])
+                        t = max(0.0, min(1.0, (
+                            (pt[0] - p[0]) * d[0]
+                            + (pt[1] - p[1]) * d[1])
+                            / max(d[0] * d[0] + d[1] * d[1],
+                                  1e-18)))
+                        if math.hypot(pt[0] - (p[0] + t * d[0]),
+                                      pt[1] - (p[1] + t * d[1])
+                                      ) < 1e-7:
+                            on_edge = True
+                            break
+                    if not on_edge:
+                        hits.append(i)
+                if len(hits) != 1:
+                    raise ValueError(
+                        f"refold: above point {pt} lies in "
+                        f"{len(hits)} faces; name a point "
+                        "strictly inside one original-sheet face")
+                named.append(hits[0])
+            upper, lower = named
+            if upper == lower:
+                raise ValueError(
+                    "refold: above pair names the same face "
+                    f"twice ({pt_above}, {pt_below})")
+            for i, pt in ((upper, pt_above), (lower, pt_below)):
+                if i not in moved_set:
+                    raise ValueError(
+                        f"refold: above point {pt} names face "
+                        f"{i}, which does not move; place "
+                        "already governs moved-vs-staying order")
+            inter = _intersection(new_polys[upper],
+                                  new_polys[lower])
+            if not inter or _poly_area(inter) <= 1e-9:
+                raise ValueError(
+                    f"refold: above pair ({pt_above}, "
+                    f"{pt_below}) faces do not overlap in the "
+                    "new state; the constraint would order "
+                    "nothing")
+            add_constraint(lower, upper, True)
+            propagate_pocket()
+        # Rule 3 (depth): a newly overlapping pair at different
+        # hinge-graph depths is ordered by which face folds
+        # over which inside the moved assembly -- the farther
+        # face over the nearer, whichever side of the staying
+        # paper the assembly lands on.  Dropped where it would
+        # put a face between pocket walls.
+        # This outranks recorded crease contact below: the
+        # preliminary-base squash folds its midline hinge shut
+        # the opposite way from its recorded kind, because the
+        # deeper flap folds over the shallower one and the
+        # crease reverses (auto-recording appends that).
+        for _s, _i, _j, below, top in sorted(depth_constraints):
+            snap = snapshot_constraints()
+            if add_constraint(below, top, False):
+                try:
+                    propagate_pocket()
+                except ValueError:
+                    restore_constraints(snap)
+        # Rule 4 (recorded crease contact): a toggled hinge
+        # folding shut between two moved faces at the same
+        # depth -- where rule 3 is silent -- brings together
+        # the surfaces its recorded kind names.  Soft against
+        # rules 1-3: if they already force the opposite order,
+        # the crease refolds the other way and auto-recording
+        # appends the reversal.
+        for hi in sorted(toggled):
+            if status_old[hi] != "flat":
+                continue            # only hinges folding shut
+            i, j, seg = hinges[hi]
+            if i not in moved_set or j not in moved_set:
+                continue            # place governs vs staying
+            hist = latest_crease_kind(seg, self.creases)
+            if hist is None:
+                continue            # new crease: kind is free
+            want_side = "BACK" if hist == "VALLEY" else "FRONT"
+            if new_faces_by_old[i].side == want_side:
+                upper, lower = i, j
+            elif new_faces_by_old[j].side == want_side:
+                upper, lower = j, i
+            else:
+                continue            # cannot happen folded; be safe
+            snap = snapshot_constraints()
+            if add_constraint(lower, upper, False):
+                try:
+                    propagate_pocket()
+                except ValueError:
+                    restore_constraints(snap)
+        # Crossing faces still undecided against both walls:
+        # put them on one side of both (pocket axiom), choosing
+        # the side by depth/place, trying the other side if the
+        # first forces a different crossing face between walls.
+        for i, j, k, seg, sample in pocket_triples:
+            if k not in moved_set or i not in moved_set \
+                    or j not in moved_set:
+                continue
+            if known_above(k, i, sample) is not None \
+                    or known_above(k, j, sample) is not None:
+                continue
+            if depth[k] > max(depth[i], depth[j]):
+                above_both = True       # deeper folds over both
+            elif depth[k] < min(depth[i], depth[j]):
+                above_both = False      # shallower under both
+            else:
+                above_both = place == "TOP"
+            for side in (above_both, not above_both):
+                snap = snapshot_constraints()
+                try:
+                    if side:
+                        add_constraint(i, k, True)
+                        add_constraint(j, k, True)
+                    else:
+                        add_constraint(k, i, True)
+                        add_constraint(k, j, True)
+                    propagate_pocket()
+                    break
+                except ValueError:
+                    restore_constraints(snap)
+            else:
+                raise ValueError(
+                    f"refold: face {k} crossing hinge {seg} "
+                    f"between walls {i} and {j} cannot be placed "
+                    "on either side of the pocket; split the "
+                    "refold or name the weave with a more "
+                    "specific operation")
+        moved_order = []
+        remaining = set(moved)
+        while remaining:
+            ready = [i for i in remaining
+                     if not (below_of[i] & remaining)]
+            if not ready:
+                raise ValueError(
+                    f"refold: moved faces {sorted(remaining)} "
+                    "have a cyclic layer order (woven bundle); "
+                    "place TOP/BOTTOM list order cannot express "
+                    "it -- split the refold or name the weave "
+                    "with a more specific operation")
+            if place == "TOP":
+                pick = min(ready, key=lambda i: (depth[i], i))
+            else:
+                pick = min(ready, key=lambda i: (-depth[i], -i))
+            moved_order.append(pick)
+            remaining.remove(pick)
+
+        # Final pocket check on the order actually chosen
+        # (tie-breaks included): never emit a state with a face
+        # between pocket walls at a hinge it crosses.
+        pos = {face: idx for idx, face in enumerate(moved_order)}
+
+        def final_above(a, b, sample):
+            a_moved, b_moved = a in moved_set, b in moved_set
+            if a_moved and b_moved:
+                return pos[a] > pos[b]
+            if a_moved != b_moved:
+                stay = b if a_moved else a
+                moved_above = staying_pos[stay] < insert_pos
+                return moved_above if a_moved else not moved_above
+            above = self.above_at(a, b, sample)
+            # undecided staying pair: list order breaks the tie,
+            # and staying faces keep their old relative order
+            return a > b if above is None else above
+
+        for i, j, k, seg, sample in pocket_triples:
+            if final_above(k, i, sample) != final_above(k, j, sample):
+                raise ValueError(
+                    f"refold: face {k} would lie between pocket "
+                    f"walls {i} and {j} at hinge {seg}, crossing "
+                    "the fold; split the refold or change place")
+
+        order = (staying[:insert_pos] + moved_order
+                 + staying[insert_pos:])
+        faces = [new_faces_by_old[i] for i in order]
+        fi, fj, fseg = hinges[first_hinge]
+        info = {
+            "crease": (apply(old_mats[fi], fseg[0]),
+                       apply(old_mats[fi], fseg[1])),
+            "moved": moved,
+            "staying": staying,
+            "depth": {i: depth[i] for i in moved},
+            "toggled": [hinges[hi] for hi in sorted(toggled)],
+        }
+        return self._spawn(faces), info
+
     def fold_line(self, a, b, move_positive, kind="VALLEY", layers="ALL", place="AUTO", allow_bend=False):
         sel = self._select(layers)
         # split selected faces by crease (in folded space; preimage in orig)
@@ -2231,7 +3265,129 @@ class FaceState:
         _check_state(faces, math.sqrt(self.area), "collapse_pocket")
         return self._spawn(faces)
 
-    def petal_fold(self, closed, open_pt, left, right):
+    def _petal_walls(self, layers, square, s):
+        """Split a named local flap into (stay, inner, outer).
+
+        layers is a face selector naming exactly the two walls of
+        the pocket (outer + inner), e.g. a bundle_at capture or a
+        union of them over the two halves of the square.  The
+        selector is the physical information the outline does not
+        carry -- which layers form this flap, in a model where the
+        flap is only part of the sheet and the walls are not a
+        fixed fraction of it -- so the program names it and the
+        engine checks it:
+
+        - every named face lies inside the square, the named area
+          is exactly two squares (two walls of area s^2 each);
+        - at every point of every named face (arrangement cells
+          against all other faces, so no region is sampled away)
+          the named faces are the top two layers of the local
+          stack: the outer wall is topmost everywhere on it, the
+          inner wall second everywhere on it.  A wall buried under
+          another layer, a staying layer interleaved between the
+          walls, or a face woven across the outer/inner interface
+          is rejected instead of being assigned by list position;
+        - each wall covers the square exactly once (area s^2 and
+          union area s^2, so no overlap within a wall and no hole).
+
+        Faces keep list order within each wall; the staying faces
+        keep theirs.  Returns face lists (stay, inner, outer)."""
+        sel = self._select_layers(layers)
+        if not sel:
+            raise ValueError("petal_fold: layers selector names no faces")
+        stay = [f for i, f in enumerate(self.faces) if i not in sel]
+        if not stay:
+            raise ValueError(
+                "petal_fold: layers names the whole model; a petal "
+                "fold needs a staying back flap / rest of model")
+        total = sum(area(self.faces[i].folded) for i in sel)
+        if abs(total - 2 * s * s) > 1e-6:
+            raise ValueError(
+                f"petal_fold: named walls must be exactly two "
+                f"squares of area {s * s} (outer + inner = "
+                f"{2 * s * s}), got {total}; name the whole pocket "
+                f"walls and nothing else")
+        for i in sorted(sel):
+            for p in self.faces[i].folded:
+                if not self._contains(square, p):
+                    raise ValueError(
+                        "petal_fold: named wall face outside the "
+                        f"square {square}: vertex {p}")
+        outer_idx, inner_idx = [], []
+        for i in sorted(sel):
+            # arrangement cells of this face against every other
+            # face: on each cell the covering stack is constant
+            cells = [self.faces[i].folded]
+            for j, other in enumerate(self.faces):
+                if j == i:
+                    continue
+                poly = other.folded
+                if not _bbox_overlap(_bbox(self.faces[i].folded),
+                                     _bbox(poly)):
+                    continue
+                split = []
+                for cell in cells:
+                    if not _bbox_overlap(_bbox(cell), _bbox(poly)):
+                        split.append(cell)
+                        continue
+                    inside = _intersection(cell, poly)
+                    if not inside:
+                        split.append(cell)
+                        continue
+                    outside = _subtract_convex(cell, poly)
+                    if not outside:
+                        split.append(cell)
+                        continue
+                    split.append(inside)
+                    split.extend(outside)
+                cells = split
+                if len(cells) > 4096:
+                    raise ValueError(
+                        "petal_fold: wall arrangement too complex; "
+                        "cannot identify outer/inner walls")
+            ranks = set()
+            for cell in cells:
+                if _poly_area(cell) <= 1e-9:
+                    continue
+                cen = _centroid(cell)
+                stack = self.stack_at(cen)
+                if i not in stack:
+                    continue
+                rank = len(stack) - 1 - stack.index(i)
+                if rank > 1 or len(stack) < 2 \
+                        or stack[-1] not in sel \
+                        or stack[-2] not in sel:
+                    raise ValueError(
+                        "petal_fold: named walls are not the top "
+                        f"two layers over the square (at {cen} the "
+                        f"local stack is {stack}); a buried or "
+                        "interleaved wall cannot be petal-folded "
+                        "without moving what covers it")
+                ranks.add(rank)
+            if len(ranks) != 1:
+                raise ValueError(
+                    "petal_fold: a named wall face is outer wall "
+                    "in one region and inner wall in another "
+                    "(woven across the wall interface); it has no "
+                    "single wall")
+            (outer_idx if ranks == {0} else inner_idx).append(i)
+        walls = []
+        for label, idx in (("outer", outer_idx), ("inner", inner_idx)):
+            faces = [self.faces[i] for i in idx]
+            wall_area = sum(area(f.folded) for f in faces)
+            if abs(wall_area - s * s) > 1e-6:
+                raise ValueError(
+                    f"petal_fold: {label} wall area {wall_area} "
+                    f"!= square area {s * s}")
+            if abs(_union_area([f.folded for f in faces])
+                   - s * s) > 1e-6:
+                raise ValueError(
+                    f"petal_fold: {label} wall does not cover the "
+                    "square exactly once (overlap or hole)")
+            walls.append(faces)
+        return stay, walls[1], walls[0]
+
+    def petal_fold(self, closed, open_pt, left, right, layers=None):
         """Petal fold of the front flap of a square base (bird base half).
 
         Geometry (folded square closed/open/left/right, side s):
@@ -2242,11 +3398,19 @@ class FaceState:
         line A-B (the lifted tip, beyond closed).  Scale-free: s is
         read from the geometry (crane square side 50, kohaku 35.36).
 
-        Face-graph rewrite, not an outline morph.  Layer groups are
-        identified by area (outer wall = top quarter of the sheet,
-        inner wall = next quarter, back flap = the rest), so the
-        same operation works with quarter-sheet faces or with the
-        eighth-sheet faces of the kohaku preliminary base:
+        Face-graph rewrite, not an outline morph.  Without layers,
+        the layer groups are identified by area (outer wall = top
+        quarter of the sheet, inner wall = next quarter, back flap
+        = the rest), so the same operation works with quarter-sheet
+        faces or with the eighth-sheet faces of the kohaku
+        preliminary base.  With layers -- a face selector naming
+        exactly the outer + inner walls of a local flap, e.g.
+        union(bundle_at(pt1, 2), bundle_at(pt2, 2)) over the two
+        halves of the square -- the flap may be any part of a
+        larger model: each wall has area s^2 (not a fixed fraction
+        of the sheet), outer/inner are split by the local stack
+        over the square, and every un-named face stays (see
+        _petal_walls for the checks).  Either way:
         - outer wall faces: split by the kite creases and hinge A-B
           into side pieces open-left-A / open-right-B, which land on
           T-M-A / T-M-B; central pieces land on T-A-B; the closed-side
@@ -2257,7 +3421,7 @@ class FaceState:
           sharing the moved edge M-A / M-B with the outer wall);
           the rest stays, so the diagonal hinge to the back flap
           never moves.
-        - back flap faces stay.
+        - back flap / staying faces stay.
         Every piece map is checked rigid, total area conserved, and
         every orig-shared edge must land on the same folded segment
         (or bend about one endpoint); otherwise the fold raises.
@@ -2276,14 +3440,18 @@ class FaceState:
              O[1] + (C[1] - O[1]) / math.sqrt(2))
         T = (O[0] + (C[0] - O[0]) * math.sqrt(2),
              O[1] + (C[1] - O[1]) * math.sqrt(2))
-        quarter = self.area / 4
-        rest, outer = _top_group(self.faces, quarter, "petal_fold")
-        stay, inner = _top_group(rest, quarter, "petal_fold")
-        if not stay:
-            raise ValueError("petal_fold: need a square base (front and back flaps)")
-        for face in outer + inner:
-            if not _clip_poly(face.folded, [O, L, C, R]):
-                raise ValueError("petal_fold: wall face outside the square base")
+        if layers is None:
+            quarter = self.area / 4
+            rest, outer = _top_group(self.faces, quarter, "petal_fold")
+            stay, inner = _top_group(rest, quarter, "petal_fold")
+            if not stay:
+                raise ValueError("petal_fold: need a square base (front and back flaps)")
+            for face in outer + inner:
+                if not _clip_poly(face.folded, [O, L, C, R]):
+                    raise ValueError("petal_fold: wall face outside the square base")
+        else:
+            stay, inner, outer = self._petal_walls(
+                layers, [O, L, C, R], s)
 
         regions = [([O, L, A], [T, M, A]), ([O, R, B], [T, M, B]),
                    ([O, A, B], [T, A, B]), ([A, C, B], [A, C, B])]

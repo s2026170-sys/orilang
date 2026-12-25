@@ -18,6 +18,15 @@ too.  Composite builtins that apply several primitive folds as
 one diagram step (crimp, fold_points, rabbit_ear, ...) are one
 panel: their intermediate primitive states are not panels (the
 engine still checks each primitive fold as it applies it).
+A begin_group()/end_group() composite step is the same idea at
+program level: the operations between them execute and are
+checked one by one but record no panel, all their arrows gather
+on the pre-group panel, and end_group records the one result
+panel (GROUP).  The arrows are therefore validated against the
+pre-group shape and the group result -- an arrow that only makes
+sense on an intermediate shape (tail, head, or crease end off
+both) is rejected, as is an unclosed/nested/empty group (the VM
+raises, reported here as an execution failure).
 
 Checks per panel:
 - total face area == paper area (no paper created/destroyed)
