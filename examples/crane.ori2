@@ -25,7 +25,7 @@ petal_fold((50, 50), (0, 0), (0, 50), (50, 0));
 # the upper edge: the upper triangle's lower corners (the small
 # triangles just above the side-corner line) fold in together with
 # the lower point, as in the reference.
-fold_lower_to_center((20.71067811865476, 50), (50, 20.71067811865476), (0, 0), (70.71067811865476, 70.71067811865476), "TOP_HALF");
+fold_lower_to_center((20.71067811865476, 50), (50, 20.71067811865476), (0, 0), (70.71067811865476, 70.71067811865476), FRONT);
 turn_over(-90);
 show();
 fold_lower_to_center((20.71067811865476, 50), (50, 20.71067811865476), (0, 0), (70.71067811865476, 70.71067811865476), "ALL");

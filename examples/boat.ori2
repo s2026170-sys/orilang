@@ -9,12 +9,15 @@
 # turn over, fold the back bottom point up (triangle), open
 # that pocket and squash it to a smaller square.
 #
-# open_pocket_squash names the front pocket wall: for the hat
-# it is the front bundle at the left point (far big triangle +
-# front strip + left small pair -- NOT a sheet half), for the triangle
-# it is the top half of the stack after the back flap was
-# folded up ("TOP_HALF").  The engine checks the wall is half
-# the sheet area and every piece lands rigidly in the square.
+# open_pocket_squash names the front pocket wall by place: for
+# the hat it is the front bundle at the left point (far big
+# triangle + front strip + left small pair -- NOT a sheet half);
+# for the triangle the wall covers both halves of the pocket,
+# so it is named as the union of the front bundle at a point in
+# each half.  There is no "top half of the stack" selector: in
+# a partial layer order disjoint faces are both topmost, so a
+# global top half does not exist.  The engine checks the wall
+# is half the sheet area and every piece lands rigidly.
 paper_rect(100, 150);
 fold_flap([[(0,150),(0,0)]], (0,75), (100,75), "ALL", "TOP", VALLEY);
 fold_flap([[(0,75),(50,25)]], (50,75), (0,25), "ALL", "TOP", VALLEY);
@@ -27,4 +30,4 @@ open_pocket_squash((50,75),(0,25),(100,25), front_at((25,40),4));
 fold_flap([[(50,4.2893218813),(50,75)]], (14.6446609407,39.6446609407), (85.3553390593,39.6446609407), front_at((50,10),6), "TOP", VALLEY); mark_turn_over();
 turn_over(0,0);
 fold_flap([[(50,4.2893218813),(50,75)]], (14.6446609407,39.6446609407), (85.3553390593,39.6446609407), front_at((50,10),6), "TOP", VALLEY);
-open_pocket_squash((50,75),(14.6446609407,39.6446609407),(85.3553390593,39.6446609407), "TOP_HALF");
+open_pocket_squash((50,75),(14.6446609407,39.6446609407),(85.3553390593,39.6446609407), union(front_at((30,50),8), front_at((70,50),4)));
