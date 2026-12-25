@@ -193,6 +193,90 @@ def run(text: str) -> list[tuple[str, OrigamiState]]:
     return history
 
 # ---------- SVG renderer ----------
+def _point_in_poly(pt, poly):
+    x, y = pt
+    inside = False
+    for i in range(len(poly)):
+        x1, y1 = poly[i]; x2, y2 = poly[(i + 1) % len(poly)]
+        if (y1 > y) != (y2 > y) and x < (x2 - x1) * (y - y1) / (y2 - y1) + x1:
+            inside = not inside
+    return inside
+
+def visible_face_edges(polys):
+    """Edges of faces where the face is actually visible.
+
+    Drawing each polygon's outline as it is filled is not enough:
+    a later (higher) face's fill paints over the outline of a face
+    below it, so a boundary between two visible faces can vanish
+    even though both faces show (kabuto final panel: the centre
+    seam of the peak).  Conversely, drawing every face edge on top
+    would show hidden edges through covering faces.  So split each
+    edge at every crossing with another face's edge, and keep a
+    subsegment only if its own face is the topmost face covering
+    a point just to one side of it -- i.e. the boundary is on the
+    visible surface.  Shared edges are returned once.
+    """
+    edges = []  # (face index, a, b)
+    for i, poly in enumerate(polys):
+        for k in range(len(poly)):
+            a, b = poly[k], poly[(k + 1) % len(poly)]
+            if math.dist(a, b) > 1e-9:
+                edges.append((i, a, b))
+    def topmost(pt):
+        top = None
+        for i, poly in enumerate(polys):
+            if _point_in_poly(pt, poly):
+                top = i
+        return top
+    seen = set()
+    out = []
+    for i, a, b in edges:
+        d = (b[0] - a[0], b[1] - a[1])
+        length = math.hypot(*d)
+        ts = [0.0, 1.0]
+        for _j, c, e in edges:
+            # cheap bbox reject
+            if (max(c[0], e[0]) < min(a[0], b[0]) - 1e-9 or
+                    min(c[0], e[0]) > max(a[0], b[0]) + 1e-9 or
+                    max(c[1], e[1]) < min(a[1], b[1]) - 1e-9 or
+                    min(c[1], e[1]) > max(a[1], b[1]) + 1e-9):
+                continue
+            f = (e[0] - c[0], e[1] - c[1])
+            den = d[0] * f[1] - d[1] * f[0]
+            if abs(den) < 1e-12:
+                # parallel: collinear overlap endpoints split the edge
+                if abs(d[0] * (c[1] - a[1]) - d[1] * (c[0] - a[0])) < 1e-9:
+                    for p in (c, e):
+                        t = ((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) \
+                            / (length * length)
+                        if 0 < t < 1:
+                            ts.append(t)
+                continue
+            t = ((c[0] - a[0]) * f[1] - (c[1] - a[1]) * f[0]) / den
+            u = ((c[0] - a[0]) * d[1] - (c[1] - a[1]) * d[0]) / den
+            if 0 < t < 1 and 0 <= u <= 1:
+                ts.append(t)
+        ts = sorted(set(round(t, 9) for t in ts))
+        nx, ny = -d[1] / length, d[0] / length
+        eps = 0.02
+        for t0, t1 in zip(ts, ts[1:]):
+            if t1 - t0 < 1e-9:
+                continue
+            tm = (t0 + t1) / 2
+            mx, my = a[0] + tm * d[0], a[1] + tm * d[1]
+            if (topmost((mx + nx * eps, my + ny * eps)) != i and
+                    topmost((mx - nx * eps, my - ny * eps)) != i):
+                continue  # covered on both sides: hidden edge
+            seg = ((a[0] + t0 * d[0], a[1] + t0 * d[1]),
+                   (a[0] + t1 * d[0], a[1] + t1 * d[1]))
+            key = tuple(sorted(((round(seg[0][0], 6), round(seg[0][1], 6)),
+                                (round(seg[1][0], 6), round(seg[1][1], 6)))))
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(seg)
+    return out
+
 def _clip_segment_convex(p, q, poly):
     """Segment p-q clipped to a convex polygon, or None (Cyrus-Beck)."""
     signed = sum(poly[i][0]*poly[(i+1)%len(poly)][1]
@@ -277,6 +361,14 @@ def render_svg(history, cols=3, cell=240, rotate_deg=0.0, labels=None,
                 parts.append(f'<polygon points="{ipts}" fill="none" '
                              f'stroke="#444" stroke-width="0.9" '
                              f'stroke-linejoin="round"/>')
+        # visible face boundaries on top of all fills: a higher
+        # face's fill must not erase the seam between two faces
+        # that both show (kabuto centre peak), and hidden edges
+        # under covering faces stay hidden
+        for seg in visible_face_edges([layer.poly for layer in st.layers]):
+            x1, y1 = T(R(seg[0])); x2, y2 = T(R(seg[1]))
+            parts.append(f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" '
+                         f'y2="{y2:.1f}" stroke="#222" stroke-width="1.3"/>')
         arrows = arrow if isinstance(arrow, list) else ([arrow] if arrow else [])
         for arrow in arrows:
             src, dst, kind = arrow[0], arrow[1], arrow[2]

@@ -9,11 +9,12 @@ bottom).  Opening the pocket (3D shaping) is out of scope.
 """
 import math
 import pathlib
+import re
 
 from compiler import run_source
 from engine2 import Face
 from kabuto_labels import LABELS, panel_label
-from orilang import render_svg
+from orilang import render_svg, visible_face_edges
 from validate import (panel_states, poly_area, union_area, validate_arrow,
                       validate_source, validate_state)
 
@@ -181,14 +182,20 @@ print("colours OK: blue body/horns/peak, white band and centre "
 # layer order at the band centre (display (0,-30)): the tucked
 # back point lies INSIDE the pocket -- below the white centre
 # triangle and the band faces, which are topmost there, and
-# immediately above the pocket back wall (face 5).  The tucked
-# tip reaches the top point of the diamond (internal (50,50))
-# inside the stack, behind the white triangle.
+# immediately above the pocket back wall (face 1, the body face
+# the band flap is hinged to in the original sheet).  It is also
+# below the centre-peak faces (3-6): defining the back wall as
+# the topmost face covering the pocket interior put the tucked
+# piece in front of the peak and covered its centre seam, so
+# the line that exists on the real model vanished from panel 11.
+# The tucked tip reaches the top point of the diamond (internal
+# (50,50)) inside the stack, behind the white triangle.
 r = math.sqrt(2)
 cover = _covering(states[10], (50 - 30 * r / 2, 50 - 30 * r / 2))
 assert cover == [0, 1, 2, 3, 4, 5, 6, 15, 16, 17], cover
-tuck, white_tri, band = cover[-4], cover[-3], cover[-1]
-assert tuck == 6 and cover[cover.index(tuck) - 1] == 5  # above back wall
+tuck, white_tri, band = cover[2], cover[-3], cover[-1]
+assert tuck == 2 and cover[cover.index(tuck) - 1] == 1  # above back wall
+assert all(i > tuck for i in (3, 4, 5, 6))  # peak faces in front
 
 # REGRESSION (front parts must not go to the back): inserting the
 # tucked piece immediately below the pocket front wall jumped it
@@ -197,14 +204,14 @@ assert tuck == 6 and cover[cover.index(tuck) - 1] == 5  # above back wall
 # every staying face above the back wall in front of the tucked
 # piece: horns (panel-10 faces 10-13) are panel-11 faces 11-14,
 # all above the tucked piece, and the staying faces keep their
-# exact relative order (panel-11 faces 1-5 and 7-17 are panel-10
+# exact relative order (panel-11 faces 1 and 3-17 are panel-10
 # faces 1-16, by side + orig centroid signature).
 def _sig(f):
     return (f.side,
             round(sum(p[0] for p in f.orig) / len(f.orig), 6),
             round(sum(p[1] for p in f.orig) / len(f.orig), 6))
-assert [_sig(f) for f in states[10].faces[1:6]] + \
-       [_sig(f) for f in states[10].faces[7:]] == \
+assert [_sig(f) for f in states[10].faces[1:2]] + \
+       [_sig(f) for f in states[10].faces[3:]] == \
        [_sig(f) for f in states[9].faces[1:]]
 horn_idx = [i for i, f in enumerate(states[10].faces)
             if any(math.dist(p, (20, 60)) < 1e-9 or
@@ -242,7 +249,34 @@ assert svg.count("<polygon") == (sum(EXPECTED_FACES)
                                  + n_arrows), svg.count("<polygon")
 assert 'stroke-dasharray="6,4"' in svg       # valley dashed
 assert 'stroke-dasharray="10,3,2,3"' in svg  # mountain dash-dot
-print("renderer OK: layer lines, valley dashed, mountain dash-dot")
+# REGRESSION (centre seam of the finished peak): panel 11 must
+# show the vertical line down the middle of the blue peak, from
+# the apex (display (0,0)) to the white triangle apex (display
+# (0,-17.68)) -- internal segment (50,50)-(37.5,37.5).  It was
+# missing because the tucked piece covered the peak faces, and
+# because a higher face's fill can paint over a visible seam.
+# The visible-edge pass must contain that segment, and the SVG
+# must draw it as a vertical line in panel 11 (cell origin
+# (240,720), centre x=360, scale=(240-56)/141.42, apex screen
+# y=720+120+14-17.68*scale, white apex 17.68*scale lower).
+segs = visible_face_edges([f.folded for f in states[10].faces])
+def _has_seg(p, q):
+    return any((math.dist(s[0], p) < 1e-6 and math.dist(s[1], q) < 1e-6) or
+               (math.dist(s[0], q) < 1e-6 and math.dist(s[1], p) < 1e-6)
+               for s in segs)
+assert _has_seg((50, 50), (37.5, 37.5)), segs
+_scale = (240 - 56) / 141.4213562373095
+_apex_y = 720 + 120 + 14 - 17.67766952966369 * _scale
+_white_y = _apex_y + 17.67766952966369 * _scale
+_lines = [(float(a), float(b), float(c), float(d)) for a, b, c, d in
+          re.findall(r'<line x1="([\d.]+)" y1="([\d.]+)" x2="([\d.]+)" '
+                     r'y2="([\d.]+)" stroke="#222"', svg)]
+assert any(abs(x1 - 360) < 0.2 and abs(x2 - 360) < 0.2 and
+           abs(min(y1, y2) - _apex_y) < 0.2 and
+           abs(max(y1, y2) - _white_y) < 0.2
+           for x1, y1, x2, y2 in _lines), _lines[-20:]
+print("renderer OK: layer lines, valley dashed, mountain dash-dot, "
+      "visible centre seam in panel 11")
 
 # --- deliberately wrong fixtures must be rejected ---
 # folding ALL layers for the band (back point included) is a

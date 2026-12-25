@@ -357,14 +357,20 @@ class FaceState:
             model), not exposed on top of the front.
         Moved pieces are inserted into the pocket INTERIOR: below
         the pocket front-wall faces and immediately above the
-        pocket back wall (the topmost non-pocket face covering a
-        point just inside the mouth).  Inserting immediately below
-        the front wall instead was a language bug: in the global
-        stack the front wall can sit above unrelated front faces
-        (kabuto horns below the band in stack order), and the
-        tucked piece then jumped over them and covered them, so
-        parts that were on the front went to the back.  With the
-        interior rule every staying face above the back wall --
+        pocket back wall.  The back wall is the face the pocket
+        flap is hinged to -- a non-pocket, non-moving face sharing
+        an original-sheet edge with a pocket face and covering a
+        point just inside the mouth (kabuto: the band flap is
+        hinged to the body face behind it, and the pocket interior
+        is between the two).  Defining it instead as the topmost
+        face covering that point was a language bug: that face can
+        be an unrelated front face (the kabuto centre peak), and
+        the tucked piece then landed in front of it and covered
+        its centre seam, so a line that exists on the real model
+        vanished from the final panel.  Inserting immediately
+        below the front wall was the earlier form of the same bug
+        (the tucked piece jumped over the horns).  With the hinge
+        rule every staying face above the back wall -- peak and
         horns included -- stays in front of the tucked piece, and
         staying faces keep their relative order exactly.
         Returns (new_state, info) where info has the
@@ -437,21 +443,29 @@ class FaceState:
                 crease_segments.append(
                     ((a[0] + t0 * cd[0], a[1] + t0 * cd[1]),
                      (a[0] + t1 * cd[0], a[1] + t1 * cd[1])))
-        # pocket back wall: topmost non-pocket, non-moving face
-        # covering a point just inside the mouth along src->dst.
-        # The tucked pieces go immediately above it (pocket
-        # interior), below every front face above it.
+        # pocket back wall: the face the pocket flap is hinged
+        # to -- a non-pocket, non-moving face sharing an
+        # original-sheet edge with a pocket face and covering a
+        # point just inside the mouth along src->dst.  The tucked
+        # pieces go immediately above it (pocket interior), below
+        # every front face above it.  (Topmost covering face is
+        # wrong: it can be an unrelated front face, and the tucked
+        # piece then covers it -- kabuto centre seam.)
         t_in = mouth_t + 0.25 * (1 - mouth_t)
         inside_pt = (src[0] + t_in * d[0], src[1] + t_in * d[1])
         back_wall = None
         for i, f in enumerate(self.faces):
             if i in pocket_sel or i in sel:
                 continue
-            if self._contains(f.folded, inside_pt):
+            if not self._contains(f.folded, inside_pt):
+                continue
+            if any(shared_edge(f, self.faces[j]) is not None
+                   for j in pocket_sel):
                 back_wall = i
         if back_wall is None:
             raise ValueError("tuck_into_pocket: no pocket back wall "
-                             "inside the mouth (not a pocket interior)")
+                             "inside the mouth (pocket flap is not "
+                             "hinged to a face covering the interior)")
         state = self.fold_selected(a, b, src, "MOUNTAIN", layers,
                                    insert_below=pocket_sel,
                                    insert_above=back_wall)

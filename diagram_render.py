@@ -11,7 +11,7 @@ import pathlib
 import sys
 
 from compiler import run_source
-from orilang import render_svg
+from orilang import render_svg, visible_face_edges
 from validate import validate_source
 
 
@@ -86,6 +86,11 @@ def render_diagram(src, labels, outlines, out, rotate_deg=45, cols=3,
                     inset.append((x + (gx - x) / d * 4.0,
                                   y + (gy - y) / d * 4.0))
                 dr.polygon(inset, outline=(68, 68, 68))
+        # visible face boundaries on top of all fills (same rule
+        # as the SVG: seams between showing faces must not be
+        # painted over, hidden edges stay hidden)
+        for seg in visible_face_edges([layer.poly for layer in state.layers]):
+            dr.line([T(R(seg[0])), T(R(seg[1]))], fill=(34, 34, 34), width=1)
         arrows = arrow if isinstance(arrow, list) else ([arrow] if arrow else [])
         for arrow in arrows:
             srcp, dstp, kind = arrow[0], arrow[1], arrow[2]
