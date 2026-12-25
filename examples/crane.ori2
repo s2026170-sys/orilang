@@ -1,16 +1,21 @@
-# Crane following the standard diagram, flat steps.
-# Square base is built by squashing both pockets (steps 3-6):
-# each flap layer triangle is mapped onto half of the diamond.
+# Crane, reference steps 1-11 (square base + petal folds = bird base).
+# Steps 12-15 NOT done.
+# Internal coordinates are the sheet's own (0..100); the renderer rotates
+# every panel by +45 degrees for display, so panel 1 is the reference
+# diamond, panel 2 the point-down triangle, etc. One fixed scale.
+# Panel mapping: 1 fold in half, 2 fold in half, 3 open pocket and
+# squash (arrow), 4 first squash done (= reference step 5 shape;
+# reference step 4 is the mid-motion instant, not a flat state),
+# 5 turn over and squash the other pocket (arrow), 6 square base done
+# (reference shows this finished diamond at step 7; step 6 is the move).
 paper(100);
-fold_p2p((0, 0), (100, 100), VALLEY);
+fold_p2p((100, 100), (0, 0), VALLEY);
 fold_p2p((100, 0), (0, 100), VALLEY);
-split_line((50, 50), (50, 100));
-squash_to((50,50),(100,100),(50,100),(50,110.36),(50,39.64),(85.36,75));
-squash_to((50,50),(100,100),(50,100),(50,110.36),(50,39.64),(85.36,75));
-squash_to((50,50),(0,100),(50,100),(50,110.36),(50,39.64),(14.64,75));
-squash_to((50,50),(0,100),(50,100),(50,110.36),(50,39.64),(14.64,75));
-squash_to((50,50),(100,100),(50,100),(50,110.36),(50,39.64),(85.36,75));
-squash_to((50,50),(0,100),(50,100),(50,110.36),(50,39.64),(14.64,75));
-squash_to((50,50),(100,100),(50,100),(50,110.36),(50,39.64),(85.36,75));
-squash_to((50,50),(0,100),(50,100),(50,110.36),(50,39.64),(14.64,75));
-print("square base faces:", faces());
+collapse_pocket((50, 50), (0, 100), (0, 0));
+turn_over(-90);
+collapse_pocket((50, 50), (100, 0), (0, 0));
+kite_precrease((50, 50), (0, 0), (0, 50), (50, 0));
+annotate_arrow((0, 0), (50, 50), (20.71, 50), (50, 20.71));
+petal_fold((50, 50), (0, 0), (0, 50), (50, 0));
+turn_over(-90);
+petal_fold((50, 50), (0, 0), (0, 50), (50, 0));
