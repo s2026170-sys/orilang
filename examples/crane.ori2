@@ -27,10 +27,15 @@ fold_lower_to_center((20.71067811865476, 50), (50, 20.71067811865476), (0, 0), (
 turn_over(-90);
 show();
 fold_lower_to_center((20.71067811865476, 50), (50, 20.71067811865476), (0, 0), (70.71067811865476, 70.71067811865476), "ALL");
-# neck/tail: ALL layers of the lower point split left/right and
-# inside-reverse diagonally up/out (display: tips at (+-32, +10)
-# relative to centre, i.e. up 80.7 / sideways 32 from the lower
-# point), tucked inside the wing stack.  The downward legs vanish;
-# the thick upper body triangle remains, with thin neck/tail
-# sticking out sideways-up on both sides (thick centre, thin sides).
-reverse_points((0, 0), [(34.44365081389596, 79.698484809835), (79.698484809835, 34.44365081389596)]);
+# neck/tail: each of the two split points (one per original sheet
+# corner) inside-reverses as a whole, diagonally up/out, tucked
+# inside the wing stack.  The destinations lie on the circle around
+# the base hinge (display (0, -20.71), the centre of the side-corner
+# line) with radius 50 = |lower point - hinge|, at 55 degrees, so
+# the crease passes through the base of the point (display tips at
+# (+-28.68, +20.25)) instead of below it.  A destination inside
+# that circle (e.g. the old (+-32, +10)) puts the crease below the
+# base and leaves a dangling stump under the body.  The downward
+# legs vanish; the thick upper body triangle remains, with thin
+# neck/tail sticking out sideways-up (thick centre, thin sides).
+reverse_points((0, 0), [(44.03774794267389, 84.59572670993776), (84.59572670993776, 44.03774794267389)]);
