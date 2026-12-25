@@ -219,6 +219,24 @@ def validate_arrow(arrow, faces, next_faces=None):
     if not (point_on_paper(dst, faces)
             or (next_faces and point_on_paper(dst, next_faces))):
         problems.append(f"arrow head ({dst[0]:.2f},{dst[1]:.2f}) is outside the paper")
+    if _kind == "TUCK":
+        # arrow head stops at the pocket mouth; arrow[6] is the
+        # hidden tip, which must land on the next panel's paper
+        # (inside the model), and arrow[7] the visible crease segs
+        if len(arrow) < 8:
+            problems.append("tuck arrow lacks hidden tip / crease segments")
+        else:
+            hidden = arrow[6]
+            if not (next_faces and point_on_paper(hidden, next_faces)):
+                problems.append(
+                    f"tuck hidden tip ({hidden[0]:.2f},{hidden[1]:.2f}) "
+                    f"is not inside the next panel's paper")
+            for seg in arrow[7]:
+                for pt in seg:
+                    if not point_on_paper(pt, faces):
+                        problems.append(
+                            f"tuck crease end ({pt[0]:.2f},{pt[1]:.2f}) "
+                            f"is outside the paper")
     if len(arrow) >= 5:
         for label, pt in (("crease end", arrow[3]), ("crease end", arrow[4])):
             if not point_on_paper(pt, faces):

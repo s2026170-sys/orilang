@@ -157,6 +157,19 @@ def render_diagram(src, labels, outlines, out, rotate_deg=45, cols=3,
                         (bx + ty * 5.5, by - tx * 5.5)], fill=(17, 17, 17))
             sx, sy = pts[0]
             dr.ellipse([sx - 4, sy - 4, sx + 4, sy + 4], fill=(17, 17, 17))
+            if kind == "TUCK" and len(arrow) >= 7:
+                # hidden continuation into the pocket (dashed grey)
+                hx, hy = T(R(arrow[6]))
+                length = math.dist((ex, ey), (hx, hy)) or 1.0
+                ux, uy = (hx - ex) / length, (hy - ey) / length
+                pos = 0.0
+                while pos < length:
+                    seglen = min(3.0, length - pos)
+                    dr.line([(ex + ux * pos, ey + uy * pos),
+                             (ex + ux * (pos + seglen),
+                              ey + uy * (pos + seglen))],
+                            fill=(102, 102, 102), width=2)
+                    pos += seglen + 4.0
         if entry[0] == "TURN_OVER":
             # turn-over symbol: circular arrow in the panel corner
             ccx, ccy, rr = ox + cell - 34, oy + 36, 15

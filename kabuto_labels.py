@@ -16,7 +16,7 @@ LABELS = [
     (4, "right point out, horn"),
     (5, "front layer of bottom point up"),
     (6, "fold up again, front band"),
-    (7, "tuck back point inside band"),
+    (7, "tuck back point into band pocket"),
     (7, "kabuto done (flat)"),
 ]
 

@@ -234,7 +234,7 @@ class FaceState:
         raise ValueError(f"fold_selected: bad layer spec {layers!r}")
 
     def fold_selected(self, a, b, src, kind="VALLEY", layers="ALL",
-                      place="TOP"):
+                      place="TOP", insert_below=None):
         """Fold only the selected layers across crease a-b.
 
         The moving side is the side containing src.  Selected faces
@@ -259,10 +259,10 @@ class FaceState:
             raise ValueError("fold_selected: src lies on the crease")
         sel = self._select_layers(layers)
         move_positive = side_of(src, a, b) > 0
-        pieces: list[tuple[Face, bool]] = []
+        pieces: list[tuple[Face, bool, int]] = []
         for i, face in enumerate(self.faces):
             if i not in sel:
-                pieces.append((face, False)); continue
+                pieces.append((face, False, i)); continue
             inv = invert(face.mat)
             la, lb = apply(inv, a), apply(inv, b)
             for keep_pos in (True, False):
@@ -271,13 +271,13 @@ class FaceState:
                 nf = Face(part, face.mat)
                 cen = (sum(p[0] for p in nf.folded) / len(part),
                        sum(p[1] for p in nf.folded) / len(part))
-                pieces.append((nf, (side_of(cen, a, b) > 0) == move_positive))
-        if not any(m for _, m in pieces):
+                pieces.append((nf, (side_of(cen, a, b) > 0) == move_positive, i))
+        if not any(m for _, m, _ in pieces):
             raise ValueError("fold_selected: fold moves nothing "
                              "(selected layers are not on the src side)")
         for i in range(len(pieces)):
             for j in range(i + 1, len(pieces)):
-                fi, mi = pieces[i]; fj, mj = pieces[j]
+                fi, mi, _oi = pieces[i]; fj, mj, _oj = pieces[j]
                 if mi == mj: continue
                 edge = shared_edge(fi, fj)
                 if edge is None: continue
@@ -294,9 +294,18 @@ class FaceState:
                         f"would tear (shared edge lands {dist:.3f} apart); "
                         f"the selected layers are attached elsewhere")
         refl = reflect_mat(a, b)
-        stay = [f for f, m in pieces if not m]
-        moved = [Face(f.orig, compose(refl, f.mat)) for f, m in pieces if m]
-        if place == "TOP":
+        stay = [f for f, m, _ in pieces if not m]
+        moved = [Face(f.orig, compose(refl, f.mat)) for f, m, _ in pieces if m]
+        if insert_below is not None:
+            # insert moved pieces immediately below the lowest staying
+            # piece that came from one of the given original faces
+            stay_orig = [o for _, m, o in pieces if not m]
+            idx = [k for k, o in enumerate(stay_orig) if o in insert_below]
+            if not idx:
+                raise ValueError("fold_selected: insert_below faces do not stay")
+            k = min(idx)
+            faces = stay[:k] + moved[::-1] + stay[k:]
+        elif place == "TOP":
             faces = stay + moved[::-1]
         elif place == "BOTTOM":
             faces = moved + stay
@@ -311,6 +320,107 @@ class FaceState:
         if abs(total - self.size * self.size) > 1e-6:
             raise ValueError(f"fold_selected: face area {total} != sheet area")
         return FaceState(faces, self.size)
+
+    def tuck_into_pocket(self, a, b, src, dst, layers, pocket):
+        """Tuck a point into a pocket: fold the selected layers across
+        crease a-b so src lands on dst, INSIDE the pocket formed by
+        the pocket-selected faces (kabuto step 7: back point into the
+        band).  This is a language primitive, not a fold with a magic
+        stack depth: the pocket is named, and the engine checks that
+        (1) dst is exactly where the crease reflection puts src,
+        (2) pocket faces are not part of the moving selection,
+        (3) the src->dst path enters the pocket union at a mouth
+            point strictly between src and dst, and travels inside
+            the pocket for a stretch after the mouth,
+        (4) dst ends up hidden under staying faces (inside the
+            model), not exposed on top of the front.
+        Moved pieces are inserted immediately below the lowest
+        pocket face.  Returns (new_state, info) where info has the
+        mouth point (where the arrow head belongs: the tip itself
+        disappears inside, so an arrow to dst would lie), the hidden
+        dst, and the crease segments still visible (the part of the
+        crease covered by the pocket faces is not drawn across the
+        band).  Anything else raises instead of tucking into air."""
+        a, b, src, dst = (tuple(map(float, p)) for p in (a, b, src, dst))
+        landed = reflect(src, a, b)
+        if math.dist(landed, dst) > 1e-6:
+            raise ValueError(
+                f"tuck_into_pocket: crease reflection puts src at "
+                f"{landed}, not dst {dst}")
+        sel = self._select_layers(layers)
+        pocket_sel = self._select_layers(pocket)
+        if sel & pocket_sel:
+            raise ValueError("tuck_into_pocket: pocket faces are part "
+                             "of the moving selection")
+        pocket_polys = [self.faces[i].folded for i in sorted(pocket_sel)]
+        def in_pocket(pt):
+            return any(self._contains(poly, pt) for poly in pocket_polys)
+        if in_pocket(src):
+            raise ValueError("tuck_into_pocket: src is already inside "
+                             "the pocket")
+        # candidate parameters where src->dst crosses a pocket edge
+        d = (dst[0] - src[0], dst[1] - src[1])
+        ts = [0.0, 1.0]
+        for poly in pocket_polys:
+            for i in range(len(poly)):
+                e0, e1 = poly[i], poly[(i + 1) % len(poly)]
+                e = (e1[0] - e0[0], e1[1] - e0[1])
+                den = d[0] * e[1] - d[1] * e[0]
+                if abs(den) < 1e-12:
+                    continue
+                t = ((e0[0] - src[0]) * e[1] - (e0[1] - src[1]) * e[0]) / den
+                u = ((e0[0] - src[0]) * d[1] - (e0[1] - src[1]) * d[0]) / den
+                if 0 < t < 1 and 0 <= u <= 1:
+                    ts.append(t)
+        ts = sorted(set(round(t, 12) for t in ts))
+        mouth_t = None
+        for t0, t1 in zip(ts, ts[1:]):
+            tm = (t0 + t1) / 2
+            if in_pocket((src[0] + tm * d[0], src[1] + tm * d[1])):
+                mouth_t = t0
+                break
+        if mouth_t is None or not (0 < mouth_t < 1):
+            raise ValueError("tuck_into_pocket: src->dst path never "
+                             "enters the pocket (no pocket mouth)")
+        mouth = (src[0] + mouth_t * d[0], src[1] + mouth_t * d[1])
+        # visible crease: parts of a-b not covered by pocket faces
+        cd = (b[0] - a[0], b[1] - a[1])
+        cts = [0.0, 1.0]
+        for poly in pocket_polys:
+            for i in range(len(poly)):
+                e0, e1 = poly[i], poly[(i + 1) % len(poly)]
+                e = (e1[0] - e0[0], e1[1] - e0[1])
+                den = cd[0] * e[1] - cd[1] * e[0]
+                if abs(den) < 1e-12:
+                    continue
+                t = ((e0[0] - a[0]) * e[1] - (e0[1] - a[1]) * e[0]) / den
+                u = ((e0[0] - a[0]) * cd[1] - (e0[1] - a[1]) * cd[0]) / den
+                if 0 < t < 1 and 0 <= u <= 1:
+                    cts.append(t)
+        cts = sorted(set(round(t, 12) for t in cts))
+        crease_segments = []
+        for t0, t1 in zip(cts, cts[1:]):
+            tm = (t0 + t1) / 2
+            if not in_pocket((a[0] + tm * cd[0], a[1] + tm * cd[1])):
+                crease_segments.append(
+                    ((a[0] + t0 * cd[0], a[1] + t0 * cd[1]),
+                     (a[0] + t1 * cd[0], a[1] + t1 * cd[1])))
+        state = self.fold_selected(a, b, src, "MOUNTAIN", layers,
+                                   insert_below=pocket_sel)
+        # dst must be hidden: some staying face above the tucked
+        # pieces covers it (the tip is inside the model)
+        covering = [i for i, f in enumerate(state.faces)
+                    if self._contains(f.folded, dst)]
+        tucked = [i for i, f in enumerate(state.faces)
+                  if any(math.dist(p, dst) < 1e-6 for p in f.folded)
+                  and i not in covering[-1:]]
+        if not covering or max(covering) <= min(tucked or [10 ** 9]):
+            raise ValueError("tuck_into_pocket: dst is not hidden "
+                             "inside the model after the tuck")
+        info = {"mouth": mouth, "hidden_dst": dst,
+                "crease_segments": crease_segments}
+        return state, info
+
 
     def split_line(self, a, b, layers="ALL"):
         """Split faces along a line without moving anything (crease)."""

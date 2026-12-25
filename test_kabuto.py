@@ -79,12 +79,18 @@ for i, entry in enumerate(vm.history):
         assert entry[2], (i, entry)
     else:
         assert not entry[2], entry
-# tuck arrow is a mountain fold (behind), all others valley
+# tuck arrow is a TUCK (head stops at the pocket mouth, hidden
+# tip dashed inside), all others valley
 kinds = [a[2] for e in vm.history if e[2]
          for a in (e[2] if isinstance(e[2], list) else [e[2]])]
-assert kinds == ["VALLEY"] * 9 + ["MOUNTAIN"], kinds
+assert kinds == ["VALLEY"] * 9 + ["TUCK"], kinds
+tuck_arrow = vm.history[9][2][0]
+# head at the pocket mouth (internal (25,25) = band bottom centre),
+# NOT at the hidden tip (50,50); hidden tip carried separately
+assert tuck_arrow[0] == (0.0, 0.0) and tuck_arrow[1] == (25.0, 25.0), tuck_arrow
+assert tuck_arrow[6] == (50.0, 50.0), tuck_arrow
 print("panel semantics OK: 10 operation panels + final result, "
-      "tuck is mountain")
+      "tuck arrow stops at pocket mouth (25,25), hidden tip (50,50)")
 
 def _disp(pt):
     """Internal -> display coordinates (rotate +45 about centre)."""
@@ -211,17 +217,21 @@ print("renderer OK: layer lines, valley dashed, mountain dash-dot")
 WRONG_BAND = SRC.replace('"AT(10, 10):TOP1"', '"ALL"')
 assert validate_source(WRONG_BAND, outlines=OUTLINES), \
     "all-layers band was accepted"
-# tucking on TOP of the front instead of inside the pocket:
-# layer order at the band centre must differ from the correct one
-WRONG_TUCK = SRC.replace('"UNDER_TOP3"', '"TOP"')
-_, vm_wrong = panel_states(WRONG_TUCK)
-cover_wrong = _covering(vm_wrong.state, (50 - 30 * r / 2, 50 - 30 * r / 2))
-top_wrong = vm_wrong.state.faces[cover_wrong[-1]]
-cx = sum(p[0] for p in top_wrong.orig) / len(top_wrong.orig)
-cy = sum(p[1] for p in top_wrong.orig) / len(top_wrong.orig)
-# on top at the band centre is now the tucked back point
-# (orig quadrant x>50,y<50), not the front band -- wrong order
-assert cx > 50 and cy < 50, (cx, cy)
+# tuck_into_pocket refuses nonsense instead of tucking into air:
+# pocket = the moving region itself, dst not where the crease
+# reflection puts the tip, and a pocket the path never enters
+for wrong, why in [
+        (SRC.replace('"AT(31.25,31.25):TOP3"',
+                     '"ORIG_RECT(50, 0, 100, 50)"'), "pocket is moving part"),
+        (SRC.replace("tuck_into_pocket((0, 0), (50, 50)",
+                     "tuck_into_pocket((0, 0), (40, 40)"), "dst not reflection"),
+        (SRC.replace('"AT(31.25,31.25):TOP3"',
+                     '"AT(20,60):TOP1"'), "path misses pocket")]:
+    try:
+        run_source(wrong)
+        raise AssertionError(f"tuck_into_pocket accepted: {why}")
+    except Exception as e:
+        assert "tuck_into_pocket" in str(e), (why, e)
 # a stretched face is rejected
 stretched = [Face([(0, 0), (100, 0), (100, 100), (0, 100)],
                   (1.2, 0, 0, 1, 0, 0))]
@@ -244,6 +254,6 @@ for bad in ['fold_flap([[(0, 0), (25, 25)]], (0, 25), (25, 0), '
         raise AssertionError(f"fold_flap accepted {bad}")
     except Exception as e:
         assert "fold_selected" in str(e), e
-print("wrong fixtures rejected: all-layers band, tuck on top, "
-      "stretched face, leftover flap, empty-space arrow, bad layers")
+print("wrong fixtures rejected: all-layers band, bad tuck, "
+      "stretched face, leftover flap, empty-space arrow, bad layers, bad tuck")
 print("all kabuto tests passed (reference steps 1-7, 11 panels)")

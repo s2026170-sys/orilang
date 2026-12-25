@@ -341,6 +341,13 @@ def render_svg(history, cols=3, cell=240, rotate_deg=0.0, labels=None,
                          f'{h1[0]:.1f},{h1[1]:.1f} {h2[0]:.1f},{h2[1]:.1f}" '
                          f'fill="#111"/>')
             parts.append(f'<circle cx="{sx:.1f}" cy="{sy:.1f}" r="3.5" fill="#111"/>')
+            if kind == "TUCK" and len(arrow) >= 7:
+                # hidden continuation: tip disappears into the pocket
+                # at the arrow head (mouth); dashed grey to hidden dst
+                hx, hy = T(R(arrow[6]))
+                parts.append(f'<line x1="{ex:.1f}" y1="{ey:.1f}" x2="{hx:.1f}" '
+                             f'y2="{hy:.1f}" stroke="#666" stroke-width="1.8" '
+                             f'stroke-dasharray="3,4"/>')
         if name == "TURN_OVER":
             # turn-over symbol: circular arrow in the panel corner, so
             # the mirrored state is not mistaken for a new shape
