@@ -65,7 +65,12 @@ for i, state in enumerate(states):
 assert states[0].faces[-1].side == "BACK"
 assert states[2].faces[-1].side == "FRONT"
 assert states[7].faces[-1].side == "BACK"
-assert states[12].faces[-1].side == "FRONT"
+# bird-base front: the visible top layer on the left half is
+# FRONT (the right half shows BACK: the blintz colour pattern is
+# asymmetric).  faces[-1] is only the list view, whose order
+# changed when the petal/collapse bundle order was corrected.
+_bird_stack = states[12].stack_at((45, 45))
+assert states[12].faces[_bird_stack[-1]].side == "FRONT"
 
 # panel semantics: turn-over symbol panels carry no fold arrows;
 # operation panels carry the next operation's arrows

@@ -53,3 +53,52 @@ python3 ai_runner.py examples/kabuto.ori2   # AI出力の抽出・実行・検�
 python3 dataset_generator.py 100            # ランダム折りデータ (JSONL)
 for t in test_*.py; do python3 $t; done     # 全テスト
 ```
+
+## パッケージとして使う
+
+フラット構成のまま配布する（テスト群が `engine2` / `compiler` /
+`validate` 等を直接importするため、srcレイアウトへは移さない。
+配布物は `pyproject.toml` の `py-modules` に挙げたライブラリ
+モジュールのみで、テスト・ラベル/描画スクリプト・`ai_runner.py`
+等はリポジトリ側に残る）。
+
+```bash
+pip install .                # orilang コマンドが入る
+pip install '.[png]'         # PNG描画用に Pillow も入れる
+python3 -m pip wheel . --no-build-isolation -w /tmp/dist   # wheel作成
+```
+
+```bash
+orilang run examples/crane.ori2 --svg crane.svg --png crane.png --rotate 45
+orilang validate examples/*.ori2          # 全コマ検証（複数ファイル可）
+orilang render examples/kabuto.ori2       # 検証して kabuto.svg を書く
+orilang export-fold examples/crane.ori2 crane.fold   # 最終状態をFOLDへ
+orilang import-fold crane.fold --svg crane_fold.svg  # FOLDを読んで検査・描画
+orilang examples/cup.ori2                 # run の省略形
+```
+
+`run` / `render` / `export-fold` は既定で先に検証し、不正な折図
+では出力を作らない（`--no-validate` で省略可）。終了コードは
+0=正常、1=プログラム/折図が不正、2=使い方・入出力・Pillow不足。
+
+検証のコマの意味論: 1コマ = 状態を変える組み込み
+（`fold_*` / `collapse_*` / `tuck_*` / `turn_over` / `show` 等）
+の1回の実行で、実行順に並ぶ。`while` / `for` / 関数の中の操作も
+実行された回数だけコマになるので、複数行ブロックのプログラム
+（`examples/accordion.ori2`、`examples/cup.ori2`）も検証できる。
+`let` / `print` 等の計算はコマを作らない。`reorient()` はコマを
+作らずに状態を変えるので、次に `show()` で新しい向きのコマを
+作ること（しないと矢印が古い向きのコマに描かれるため検証で弾く）。
+
+Pythonから使う場合:
+
+```python
+from validate import validate_source, panel_records
+problems = validate_source(open("examples/accordion.ori2").read())
+panels, vm = panel_records(open("examples/cup.ori2").read())
+# panels[i].name / .line / .state / .arrow
+```
+
+## ライセンス
+
+MIT（[LICENSE](LICENSE)）。

@@ -5,8 +5,9 @@ Run: python3 test_sink_closed.py
 Reference form: square base, mark the sink crease joining the
 side points (closed corner down to open corner, unfold), push
 the closed corner inside without opening the layers.  The sunk
-pieces must lie between the equal-area front/back walls in their
-original stack order (overlapped, locked), the outline must lose
+pieces must lie between the front/back walls (identified from
+layer relations and hinges, not area) in their original stack
+order (overlapped, locked), the outline must lose
 exactly the cap triangle, and sinks that do not connect, are not
 closed points, or would change the outline must be rejected.
 """
@@ -35,6 +36,40 @@ fold_p2p((100,0),(0,100),VALLEY);
 collapse_pocket((50,50),(0,100),(0,0));
 turn_over(-90);
 collapse_pocket((50,50),(100,0),(0,0));
+"""
+
+# Reference constructions for the generalized sink.  They are
+# test sources, not shipped examples: a closed sink's crease
+# pattern is not flat-foldable at the sink vertices (that is
+# what "locked" means), and the split construction passes
+# through pocket-opening states with bent hinges, so these
+# panels do not meet the all-zero crease-check bar the shipped
+# examples meet.  The sink itself is fully checked.
+ASYM = """paper(100);
+fold_p2p((100, 100), (0, 0), VALLEY);
+fold_p2p((100, 0), (0, 100), VALLEY);
+collapse_pocket((50, 50), (0, 100), (0, 0));
+turn_over(-90);
+collapse_pocket((50, 50), (100, 0), (0, 0));
+precrease_line((25, 0), (25, 50), VALLEY);
+precrease_line((0, 25), (50, 25), VALLEY);
+fold_flap([[(0, 0), (25, 25)]], (0, 25), (25, 0), "ALL", "TOP", VALLEY);
+sink_closed((50, 50), (25, 25));
+"""
+
+SPLIT = """paper(100);
+fold_p2p((100, 100), (0, 0), VALLEY);
+fold_p2p((100, 0), (0, 100), VALLEY);
+collapse_pocket((50, 50), (0, 100), (0, 0));
+turn_over(-90);
+collapse_pocket((50, 50), (100, 0), (0, 0));
+precrease_line((25, 25), (50, 25), VALLEY, front_at((45, 20), 1));
+fold_flap([[(50, 50), (25, 25)]], (25, 50), (50, 25),
+          front_at((40, 45), 1), below(front_at((30, 40), 1)), VALLEY);
+split_line((25, 25), (25, 50), "AT(28,40)");
+fold_flap([[(25, 25), (50, 50)]], (25, 50), (50, 25),
+          front_at((28, 40), 1), "TOP", VALLEY);
+sink_closed((50, 50), (25, 25));
 """
 
 
@@ -124,6 +159,63 @@ def main():
     assert abs(union_area([f.folded for f in direct.state.faces])
                - 1250) < 1e-6
     print("direct sink_closed (no precrease panel) OK")
+
+    # --- unequal walls: open-corner stack folded over the front
+    # flips back-wall material onto the front exterior, so the
+    # staying walls are 5000 (front) vs 3750 (back) and no
+    # equal-area split exists.  Walls are identified from layer
+    # relations + hinges, uniquely.
+    asym = ASYM
+    assert not validate_source(asym), validate_source(asym)
+    a_states, _ = panel_states(asym)
+    assert len(a_states) == 10
+    _ns, info = a_states[-2].sink_closed((50, 50), (25, 25))
+    assert abs(info["front_wall_area"] - 5000) < 1e-6, info
+    assert abs(info["back_wall_area"] - 3750) < 1e-6, info
+    assert info["tip_orig_vertices"] == [(50.0, 50.0)], info
+    fp = [union_area([f.folded for f in st.faces])
+          for st in a_states[-2:]]
+    assert abs(fp[0] - 2187.5) < 1e-6 and abs(fp[1] - 1875) < 1e-6, fp
+    print("unequal walls OK: front 5000 vs back 3750 identified "
+          "from relations/hinges, footprint 2187.5 -> 1875")
+
+    # --- split original vertex: two interior sheet vertices meet
+    # at the closed point (centre in 7 faces, (25,75) in 1 face,
+    # 45 degrees each = 360), hinge-connected around the cap.
+    split = SPLIT
+    assert not validate_source(split), validate_source(split)
+    s_states, _ = panel_states(split)
+    assert len(s_states) == 11
+    groups = s_states[-2].point_groups((50, 50))
+    assert sorted(groups) == [(25.0, 75.0), (50.0, 50.0)], groups
+    assert sorted(len(g) for g in groups.values()) == [1, 7], groups
+    _ns, info = s_states[-2].sink_closed((50, 50), (25, 25))
+    assert info["tip_orig_vertices"] == [(25.0, 75.0), (50.0, 50.0)], info
+    assert abs(info["front_wall_area"] - 4375) < 1e-6, info
+    assert abs(info["back_wall_area"] - 4375) < 1e-6, info
+    fp = [union_area([f.folded for f in st.faces])
+          for st in s_states[-2:]]
+    assert abs(fp[0] - 2500) < 1e-6 and abs(fp[1] - 2187.5) < 1e-6, fp
+    print("split original vertex OK: centre + (25,75) at the tip, "
+          "walls 4375 = 4375, footprint 2500 -> 2187.5")
+
+    # walls not identifiable uniquely -> rejected, not guessed:
+    # the same split construction with the tip sector tucked
+    # below a deeper named bundle leaves a staying piece free
+    # under the relation/hinge constraints
+    expect_error(
+        BASE + "precrease_line((25,25),(50,25),VALLEY,"
+               "front_at((45,20),1));"
+               "fold_flap([[(50,50),(25,25)]],(25,50),(50,25),"
+               "front_at((40,45),1),"
+               "below(union(front_at((10,25),2),"
+               "front_at((25,10),2))),VALLEY);"
+               "split_line((25,25),(25,50),\"AT(28,40)\");"
+               "fold_flap([[(25,25),(50,50)]],(25,50),(50,25),"
+               "front_at((28,40),1),\"TOP\",VALLEY);"
+               "sink_closed((50,50),(25,25));",
+        "cannot be identified uniquely",
+        "ambiguous pocket walls are not guessed")
 
     # --- invalid fixtures must be rejected ---
     # crease does not connect: shallower sink, crease ends mid-edge

@@ -1,6 +1,25 @@
 """Diagram validator: tell a wrong diagram from a right one.
 
-Checks per panel (state after each top-level statement):
+Panel semantics: one panel = one execution of a state-changing
+builtin (paper, fold_*, collapse_*, tuck_*, turn_over, show,
+annotate_arrow, undo, ...), in execution order.  Panels are the
+snapshots the VM records while running the program once
+(compiler.VM.panel_states, parallel to VM.history), so operations
+inside while/for/if bodies and user functions each become panels
+exactly as many times as they execute, and several operations on
+one source line become several panels.  Pure computation (let,
+print, selectors, arithmetic) makes no panel.  reorient() changes
+the state without a panel by design; the next panel must be a
+same-state panel (show/annotate_arrow/kite_precrease) in the new
+orientation, otherwise the operation's arrows would be drawn on
+the stale pre-reorient panel and validation fails.  A final state
+that differs from the last panel (trailing reorient) is checked
+too.  Composite builtins that apply several primitive folds as
+one diagram step (crimp, fold_points, rabbit_ear, ...) are one
+panel: their intermediate primitive states are not panels (the
+engine still checks each primitive fold as it applies it).
+
+Checks per panel:
 - total face area == paper area (no paper created/destroyed)
 - every face transform is an isometry (columns orthonormal, |det| = 1);
   an affine squash that stretches a face is rejected here even if some
@@ -280,36 +299,93 @@ def validate_arrow(arrow, faces, next_faces=None):
     return problems
 
 
+class Panel:
+    """One diagram panel: the state one builtin execution left
+    behind, the arrow drawn on it (for the NEXT operation, or its
+    own annotation), and where it came from."""
+
+    __slots__ = ("index", "name", "line", "state", "arrow", "arrow_line")
+
+    def __init__(self, index, name, line, state, arrow, arrow_line=None):
+        self.index = index          # 0-based panel number
+        self.name = name            # history name, e.g. "FOLD_P2P"
+        self.line = line            # source line of the builtin call
+        self.state = state          # FaceState shown in this panel
+        self.arrow = arrow          # arrow(s) drawn on this panel
+        self.arrow_line = arrow_line  # line of the call that drew it
+        #                             (usually the next operation)
+
+    def __repr__(self):
+        return f"Panel({self.index + 1}, {self.name!r}, line={self.line})"
+
+
+def panel_records(src):
+    """Run src once and return (panels, vm): one Panel per
+    state-changing builtin execution, in execution order."""
+    vm = run_source(src)
+    panels = [Panel(i, vm.history[i][0], vm.panel_lines[i],
+                    vm.panel_states[i], vm.history[i][2],
+                    vm.arrow_lines.get(i))
+              for i in range(len(vm.history))]
+    return panels, vm
+
+
 def panel_states(src):
-    """Face state after each top-level statement line, plus the VM."""
-    lines = [l for l in src.splitlines()
-             if l.strip() and not l.strip().startswith("#")]
-    states, acc = [], ""
-    for line in lines:
-        acc += line + "\n"
-        states.append(run_source(acc).state)
-    return states, run_source(src)
+    """Face state of each panel (one per state-changing builtin
+    execution, including inside loops and functions), plus the VM.
+    For one-operation-per-line programs this is exactly the old
+    per-line list, so existing panel indices are unchanged."""
+    panels, vm = panel_records(src)
+    return [p.state for p in panels], vm
 
 
 def validate_source(src, paper_area=10000.0, outlines=None):
-    problems = []
+    """Problems with the diagram src produces (empty list = OK).
+
+    outlines, when given, is the expected footprint outline of
+    every panel; a length mismatch is itself a problem, so a
+    program that stops early (or folds extra steps) cannot pass
+    against a reference diagram by silence."""
     try:
-        states, vm = panel_states(src)
+        panels, vm = panel_records(src)
     except Exception as e:
         return [f"execution failed: {e}"]
-    if states:
-        # paper area comes from the sheet itself (rectangle support);
-        # the paper_area argument is only a fallback
-        paper_area = sum(poly_area(f.folded) for f in states[0].faces)
-    for step, state in enumerate(states):
-        outline = outlines[step] if outlines and step < len(outlines) else None
-        for p in validate_state(state.faces, paper_area, outline,
-                                state=state):
-            problems.append(f"panel {step + 1}: {p}")
-        if step < len(vm.history):
-            nxt = states[step + 1].faces if step + 1 < len(states) else None
-            for p in validate_arrow(vm.history[step][2], state.faces, nxt):
-                problems.append(f"panel {step + 1}: {p}")
+    return validate_panels(panels, vm, outlines=outlines)
+
+
+def validate_panels(panels, vm, outlines=None):
+    """validate_source's checks on already-recorded panels, so a
+    caller that ran the program once (CLI) need not run it again
+    -- re-running would repeat print/export_fold side effects."""
+    if not panels:
+        return ["no panels: program never calls paper(...)"]
+    problems = list(vm.stale_panel_problems)
+    if outlines is not None and len(outlines) != len(panels):
+        problems.append(
+            f"expected {len(outlines)} outlines but program makes "
+            f"{len(panels)} panels")
+    # paper area comes from the sheet itself (rectangle support)
+    paper_area = sum(poly_area(f.folded) for f in panels[0].state.faces)
+    for panel in panels:
+        where = (f" ({panel.name}, source line {panel.line})"
+                 if panel.line else f" ({panel.name})")
+        outline = (outlines[panel.index]
+                   if outlines and panel.index < len(outlines) else None)
+        for p in validate_state(panel.state.faces, paper_area, outline,
+                                state=panel.state):
+            problems.append(f"panel {panel.index + 1}: {p}{where}")
+        nxt = (panels[panel.index + 1].state.faces
+               if panel.index + 1 < len(panels) else None)
+        arrow_where = (f" (arrow from source line {panel.arrow_line})"
+                       if panel.arrow_line else "")
+        for p in validate_arrow(panel.arrow, panel.state.faces, nxt):
+            problems.append(f"panel {panel.index + 1}: {p}{arrow_where}")
+    if vm.state is not None and vm.state is not panels[-1].state:
+        # trailing unrecorded change (reorient with no show after
+        # it): the state the program ends in is still checked
+        for p in validate_state(vm.state.faces, paper_area,
+                                state=vm.state):
+            problems.append(f"final state (after last panel): {p}")
     return problems
 
 

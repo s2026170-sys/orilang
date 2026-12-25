@@ -1,0 +1,5 @@
+include README.md SPEC.md LICENSE pyproject.toml
+recursive-include examples *.ori2
+global-exclude *.pyc
+prune output
+prune __pycache__

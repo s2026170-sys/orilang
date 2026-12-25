@@ -23,10 +23,14 @@ cycles there (A>B>C>A over one place, or A>B and B>A over
 overlapping regions).  A cycle spread over disjoint regions is
 legal and is how weaving between groups of faces looks.
 
-The old bottom->top face list is kept as a *view*: it drives
-stack-position selectors (TOPn, TOP_HALF, ...) and is the
+The old bottom->top face list is kept only as a *view*: the
 tie-break where relations are incomplete (hand-built or imported
-states).  It is no longer the layer order itself.  See
+states).  It is not the layer order itself, and no selector
+reads it: a partial order has no global top half / top n faces
+(disjoint faces are both topmost where they lie, so any
+local-stack definition of "the top half" is symmetric in them
+and must take both or neither).  Selectors name faces by place
+or sheet identity instead (front_at, union, orig_rect).  See
 FaceState._spawn in engine2.py for how relations are carried
 through an operation: relations between faces that did not move
 are preserved exactly, and a moved piece is inserted into the
@@ -309,61 +313,155 @@ def _scc_faces(relations):
     return comps
 
 
-def find_layer_cycle(polys, relations):
-    """Find a point where the layer relations cycle, or None.
+def find_layer_cycle_exact(polys, relations):
+    """Find a point where the layer relations cycle, or None,
+    exactly: no positive-area common intersection of cycle-edge
+    regions is missed, however thin.
 
-    Candidate points are relation-region centroids and centroids
-    of pairwise intersections of regions inside a strongly
-    connected component of the pair graph.  A cycle at a point
-    lives in the intersection of its edge regions; that
-    intersection contains the centroid of some pairwise
-    intersection of those regions unless the common intersection
-    is thinner than every pairwise one, in which case the
-    pairwise centroid still lies in at least the two regions
-    involved and the check is repeated there -- in practice the
-    fixtures and imported states this guards are small, and
-    engine-derived relations are acyclic by construction (see
-    engine2._spawn).  Opposite relations over overlapping
-    regions (the 2-cycle) are always checked exactly."""
-    # exact 2-cycle check, grouped by pair
-    by_pair: dict[tuple[int, int], list[LayerRelation]] = {}
-    for r in relations:
-        by_pair.setdefault(tuple(sorted((r.above, r.below))), []).append(r)
-    for pair, rels in by_pair.items():
-        for r in rels:
-            for s in rels:
-                if r.above == s.below and r.below == s.above:
-                    inter = intersection(r.region, s.region)
-                    if inter:
-                        return centroid(inter), [r.above, r.below, r.above]
+    Only relations inside a nontrivial strongly connected
+    component of the pair graph can take part in a cycle, so the
+    arrangement is built from those alone (engine-derived states
+    usually have none, which keeps validation of large states
+    fast).  The plane is subdivided by every such relation
+    region's edges.  The set of regions covering a point is
+    constant on each open cell of that arrangement, and every
+    bounded cell has a vertex; sampling one point in each angular
+    sector around each arrangement vertex, at a radius smaller
+    than the distance to every non-incident edge (so the sample
+    cannot cross another boundary), therefore hits every cell.
+    A cycle over any positive-area intersection is found.  This
+    replaces the old centroid-candidate search, which missed a
+    cycle whose common intersection was thinner than every
+    pairwise intersection (see test_layer_order.py)."""
     comps = _scc_faces(relations)
     if not comps:
         return None
-    in_scc = set().union(*comps)
+    comp_of = {}
+    for cid, comp in enumerate(comps):
+        for face in comp:
+            comp_of[face] = cid
     rels = [r for r in relations
-            if r.above in in_scc and r.below in in_scc]
-    candidates = [centroid(r.region) for r in rels]
-    if len(rels) <= 300:
-        boxes = [bbox(r.region) for r in rels]
-        for i in range(len(rels)):
-            for j in range(i + 1, len(rels)):
-                if bbox_overlap(boxes[i], boxes[j]):
-                    inter = intersection(rels[i].region, rels[j].region)
-                    if inter:
-                        candidates.append(centroid(inter))
-    rel_boxes = [bbox(r.region) for r in relations]
-    for pt in candidates:
-        cycle = cycle_at_point(polys, relations, pt, rel_boxes)
+            if r.above in comp_of
+            and comp_of.get(r.below) == comp_of[r.above]]
+    if not rels:
+        return None
+    # Unique region edges (engine relations share edges heavily).
+    segments = {}
+    for r in rels:
+        region = r.region
+        for i in range(len(region)):
+            a = region[i]
+            b = region[(i + 1) % len(region)]
+            key = tuple(sorted(((round(a[0], 6), round(a[1], 6)),
+                                (round(b[0], 6), round(b[1], 6)))))
+            if key[0] != key[1]:
+                segments[key] = (a, b)
+    segs = list(segments.values())
+    seg_boxes = [bbox(seg) for seg in segs]
+    # Arrangement vertices: endpoints and segment intersections.
+    vertices = []
+    seen = set()
+
+    def add_vertex(pt):
+        key = (round(pt[0], 6), round(pt[1], 6))
+        if key not in seen:
+            seen.add(key)
+            vertices.append(pt)
+
+    for a, b in segs:
+        add_vertex(a)
+        add_vertex(b)
+    for i in range(len(segs)):
+        (ax, ay), (bx, by) = segs[i]
+        d1 = (bx - ax, by - ay)
+        for j in range(i + 1, len(segs)):
+            if not bbox_overlap(seg_boxes[i], seg_boxes[j]):
+                continue
+            (cx, cy), (dx, dy) = segs[j]
+            d2 = (dx - cx, dy - cy)
+            den = d1[0] * d2[1] - d1[1] * d2[0]
+            if abs(den) < 1e-12:
+                continue
+            t = ((cx - ax) * d2[1] - (cy - ay) * d2[0]) / den
+            u = ((cx - ax) * d1[1] - (cy - ay) * d1[0]) / den
+            if 0.0 < t < 1.0 and 0.0 < u < 1.0:
+                add_vertex((ax + t * d1[0], ay + t * d1[1]))
+
+    def dist_to_segment(pt, a, b):
+        d = (b[0] - a[0], b[1] - a[1])
+        len2 = d[0] * d[0] + d[1] * d[1]
+        t = 0.0 if len2 == 0 else max(
+            0.0, min(1.0, ((pt[0] - a[0]) * d[0]
+                           + (pt[1] - a[1]) * d[1]) / len2))
+        return math.hypot(pt[0] - (a[0] + t * d[0]),
+                          pt[1] - (a[1] + t * d[1]))
+
+    rel_boxes = [bbox(r.region) for r in rels]
+    samples = []
+    for v in vertices:
+        incident_angles = []
+        min_other = math.inf
+        for (a, b), box in zip(segs, seg_boxes):
+            da = math.hypot(v[0] - a[0], v[1] - a[1])
+            db = math.hypot(v[0] - b[0], v[1] - b[1])
+            if da < 1e-9 or db < 1e-9:
+                other = b if da < 1e-9 else a
+                incident_angles.append(
+                    math.atan2(other[1] - v[1], other[0] - v[0]))
+            elif dist_to_segment(v, a, b) < 1e-9:
+                # v lies in the interior of this segment.
+                incident_angles.append(math.atan2(a[1] - v[1],
+                                                  a[0] - v[0]))
+                incident_angles.append(math.atan2(b[1] - v[1],
+                                                  b[0] - v[0]))
+            else:
+                # bbox distance is a lower bound; skip the exact
+                # distance when it cannot lower min_other
+                bdx = max(box[0] - v[0], 0.0, v[0] - box[2])
+                bdy = max(box[1] - v[1], 0.0, v[1] - box[3])
+                if math.hypot(bdx, bdy) < min_other:
+                    min_other = min(min_other,
+                                    dist_to_segment(v, a, b))
+        if not incident_angles:
+            continue
+        incident_angles = sorted(set(
+            round(a, 9) for a in incident_angles))
+        radius = (min(1.0, min_other / 3.0)
+                  if min_other != math.inf else 1.0)
+        if radius <= 0:
+            continue
+        for i in range(len(incident_angles)):
+            a1 = incident_angles[i]
+            a2 = incident_angles[(i + 1) % len(incident_angles)]
+            if i + 1 == len(incident_angles):
+                a2 += 2 * math.pi
+            if a2 - a1 < 1e-12:
+                continue
+            mid = (a1 + a2) / 2
+            samples.append((v[0] + radius * math.cos(mid),
+                            v[1] + radius * math.sin(mid)))
+    for pt in dict.fromkeys(samples):
+        cycle = cycle_at_point(polys, rels, pt, rel_boxes)
         if cycle:
             return pt, cycle
     return None
+
+
+def find_layer_cycle(polys, relations):
+    """Exact layer-cycle search (see find_layer_cycle_exact).
+    Kept under this name for existing callers; there is no
+    longer a centroid approximation anywhere in validation."""
+    return find_layer_cycle_exact(polys, relations)
 
 
 def validate_relations(polys, relations):
     """Reject explicit relations that cannot be a physical layer
     state: bad indices, a face above itself, a region outside the
     overlap of its two faces, opposite relations over overlapping
-    regions, or a cycle at a point.  Incompleteness is allowed
+    regions, or a cycle at a point.  The cycle search is the
+    exact arrangement-cell search, so a cycle over an arbitrarily
+    thin common intersection is rejected at construction/import
+    time, not only by a later checker.  Incompleteness is allowed
     (unknown pairs fall back to the list view)."""
     n = len(polys)
     for r in relations:

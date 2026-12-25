@@ -185,4 +185,60 @@ for name in ("crane", "crane_kohaku"):
     print(f"{name}: Maekawa/Kawasaki clean, assignments from "
           f"history ({cp.assignments.count('M')}M/"
           f"{cp.assignments.count('V')}V), relations acyclic")
+# ---- exact cycle detection: a cycle over a thin common
+# intersection that centroid candidates miss.  Three relations
+# over a horizontal strip, a vertical strip, and a diagonal
+# half-plane x+y>=101 share only the small triangle
+# (50,51)/(51,50)/(51,51); every region centroid and pairwise
+# intersection centroid lies outside the third region, so a
+# centroid search finds nothing.  The arrangement-cell search
+# in layer_order.validate_relations must reject it at
+# construction time (not only in a later checker), on FOLD
+# import, and in check_layer_relations for a state that
+# bypassed construction validation.
+_sq = [(0, 0), (100, 0), (100, 100), (0, 100)]
+_thin_relations = [
+    LayerRelation(0, 1, [(0, 49), (100, 49), (100, 51), (0, 51)]),
+    LayerRelation(1, 2, [(49, 0), (51, 0), (51, 100), (49, 100)]),
+    LayerRelation(2, 0, [(1, 100), (100, 100), (100, 1)]),
+]
+expect_reject(tuple(_thin_relations), "cycle")
+_thin = FaceState([Face(_sq), Face(_sq), Face(_sq)],
+                  layer_relations=_thin_relations,
+                  _trusted_relations=True)
+_v = check_layer_relations(_thin)
+assert len(_v) == 1 and _v[0].kind == "layer_cycle", _v
+# same thin cycle, scaled into the kabuto faces a/b/c above
+# (all three cover the square [32,34]x[42,44] around pt)
+_thin_data = state_to_fold(kabuto)
+_thin_data["orilang:layer_relations"] = [
+    [a, b, [[32, 42.9], [34, 42.9], [34, 43.1], [32, 43.1]]],
+    [b, c, [[32.9, 42], [33.1, 42], [33.1, 44], [32.9, 44]]],
+    [c, a, [[32.1, 44], [34, 44], [34, 42.1]]],
+]
+try:
+    fold_to_state(_thin_data)
+    raise AssertionError("thin FOLD layer cycle accepted on import")
+except ValueError as e:
+    assert "cycle" in str(e), e
+print("thin common-intersection layer cycle rejected at "
+      "construction, on FOLD import, and by the checker "
+      "(exact arrangement search)")
+
+# ---- T-junction auto-record: face B shares the segment
+# (25,50)-(75,50) with face A, but that segment is a subsegment
+# of A's top edge, so A and B share no original-sheet vertex.
+# The hinge must still be auto-recorded when B folds over it.
+_a = Face([(0, 0), (100, 0), (100, 50), (0, 50)])
+_b_flat = Face([(25, 50), (75, 50), (75, 100), (25, 100)])
+_before = FaceState([_a, _b_flat])
+_b = Face([(25, 50), (75, 50), (75, 100), (25, 100)],
+          (1, 0, 0, -1, 0, 100))
+_overlap = [(25, 0), (75, 0), (75, 50), (25, 50)]
+_auto = _before._auto_record_creases(
+    [_a, _b], [_a.folded, _b.folded],
+    [LayerRelation(1, 0, _overlap)], {(0, 1): _overlap}, [])
+assert len(_auto) == 1 and _auto[0][2] == "VALLEY", _auto
+assert {tuple(_auto[0][0]), tuple(_auto[0][1])} == {(25, 50), (75, 50)}
+print("T-junction hinge auto-recorded")
 print("test_layer_order: all OK")

@@ -273,9 +273,30 @@ class VM:
         self.bc = bytecode
         self.state: FaceState | None = None
         self.history = []
+        # Validator hook: one FaceState snapshot per history panel,
+        # in execution order (parallel to history), plus the source
+        # line of the builtin call that recorded each panel.  A panel
+        # is one state-changing builtin execution, wherever it runs
+        # (top level, while/for body, user function) -- validate.py
+        # checks these snapshots instead of re-running source lines.
+        self.panel_states = []
+        self.panel_lines = []
+        self.arrow_lines = {}   # panel index -> line of the call
+        #                         that drew the arrow on that panel
+        #                         (usually the NEXT operation)
+        self._call_line = None
+        # Set by reorient() (state change with no panel); cleared by
+        # the next recorded panel.  If that panel is not a same-state
+        # panel (show/annotate/kite), its arrows/symbol land on the
+        # stale pre-reorient panel, which the validator must reject.
+        self._unrecorded_change = False
+        self.stale_panel_problems = []
         self.globals = {
             "VALLEY": "VALLEY", "MOUNTAIN": "MOUNTAIN",
-            "ALL": "ALL", "TOP": "TOP", "BOTTOM": "BOTTOM", "INSIDE": "INSIDE",
+            # TOP/BOTTOM are placements (above/below every staying
+            # face), not layer selectors; there is no global
+            # top-half/top-n selector in a partial layer order.
+            "ALL": "ALL", "TOP": "TOP", "BOTTOM": "BOTTOM",
             "FRONT": "FRONT", "BACK": "BACK",
             "range": lambda n: list(range(int(n))),
             "print": lambda *a: print(*a),
@@ -283,6 +304,9 @@ class VM:
             "front_at": lambda pt, n=1: ("SEL", "FRONT_AT", [list(pt), int(n)]),
             "back_at": lambda pt, n=1: ("SEL", "BACK_AT", [list(pt), int(n)]),
             "orig_rect": lambda x1, y1, x2, y2: ("SEL", "ORIG_RECT", [x1, y1, x2, y2]),
+            "union": lambda *sels: ("SEL", "UNION", list(sels)),
+            "below": lambda sel: ("PLACE", "BELOW", sel),
+            "above": lambda sel: ("PLACE", "ABOVE", sel),
             "face_at": lambda pt: self._face_at(pt),
             "vertex": lambda pt, tol=2.0: self._vertex(pt, tol),
             "tip": lambda dx, dy: self._tip(dx, dy),
@@ -333,11 +357,24 @@ class VM:
             arrows = old if isinstance(old, list) else ([old] if old else [])
             arrows.append(arrow)
             self.history[-1] = (name, layers, arrows)
+            self.arrow_lines[len(self.history) - 1] = self._call_line
     def _record(self, name, push=True, arrow=None):
         if push:
             if not hasattr(self, "_states"): self._states = []
             self._states.append(self.state)
+        if self._unrecorded_change and name not in (
+                "SHOW", "ANNOTATE", "KITE_PRECREASE", "PAPER"):
+            self.stale_panel_problems.append(
+                f"panel {len(self.panel_states)}: state changed "
+                f"without a panel (reorient) before {name}, so its "
+                "arrows/symbol would be drawn on the pre-change "
+                "panel -- call show() after reorient()")
+        self._unrecorded_change = False
+        if arrow is not None:
+            self.arrow_lines[len(self.history)] = self._call_line
         self.history.append((name, self.state.to_layers(), arrow))
+        self.panel_states.append(self.state)
+        self.panel_lines.append(self._call_line)
     def _paper(self, size=100, side="FRONT"):
         """Start a sheet with the FRONT (coloured) side up, or with
         side=BACK for the white side up (kabuto: white side up, so
@@ -493,8 +530,13 @@ class VM:
         self.state = self.state.fold_p2p(tip, dst, "VALLEY", layers, "TOP",
                                          allow_bend=True)
         self._record("RABBIT_EAR")
-    def _lift(self, src, dst, layers="TOP"):
-        """Petal lift: paper bends along existing creases (allow_bend)."""
+    def _lift(self, src, dst, layers=None):
+        """Petal lift: paper bends along existing creases
+        (allow_bend).  The lifted bundle is the front layer at
+        src by default -- named by place, not by global list
+        position; pass front_at(src, n) for a thicker bundle."""
+        if layers is None:
+            layers = ("SEL", "FRONT_AT", [list(src), 1])
         self._attach_arrow((tuple(src), tuple(dst), "VALLEY"))
         self.state = self.state.fold_p2p(tuple(src), tuple(dst), "VALLEY",
                                          layers, "TOP", allow_bend=True)
@@ -563,7 +605,8 @@ class VM:
     def _open_pocket_squash(self, apex, left, right, front_wall):
         """Open the pocket triangle apex/left/right and squash it
         into a square (boat hat -> square).  front_wall names the
-        front wall group (selector or "TOP_HALF"/"BOTTOM_HALF");
+        front wall group (face-relative selector: front_at at a
+        point in the wall, union(...) over both halves);
         arrows show the base corners travelling together to the
         square's bottom point, crease is the pocket axis."""
         self._need_state("open_pocket_squash")
@@ -627,15 +670,16 @@ class VM:
         self.state = self.state.fold_p2p(b, dst, "VALLEY", layers, "TOP",
                                          allow_bend=True)
         self._record("FOLD_TO_CENTER")
-    def _fold_lower_to_center(self, left, right, bottom, axis, which="TOP_HALF"):
+    def _fold_lower_to_center(self, left, right, bottom, axis, which="FRONT"):
         """Reference step 12: fold the lower edges of the bird base to
         the centre line, one side at a time.  The central part of
         the upper thick triangle (wings/body) stays wide, but each
         crease runs past the side-corner line and ends on the upper
         edge, so the upper triangle's lower corners (the small
         triangles just above the side-corner line) fold in together
-        with the lower point.  which="TOP_HALF" folds the front
-        layer group, then after turn_over which="ALL" folds the
+        with the lower point.  which=FRONT folds the front layer
+        group (upper half of the local stack everywhere on each
+        wide face), then after turn_over which="ALL" folds the
         remaining wide side-corner faces (the back group, now
         facing front).  Arrows go from the side corners to their
         landing point on the centre line, with the explicit crease
@@ -685,10 +729,12 @@ class VM:
         (pre-operation) panel with the explicit crease segment
         crease_a-crease_b; the moving side is the side of the first
         src.  layers selects the physical layers that move (see
-        FaceState._select_layers: "ALL", "AT(x,y):TOPn" for a front
-        bundle, "ORIG(x,y)" for one region of the sheet); place is
-        where the moved pieces land in the stack ("TOP", "BOTTOM",
-        "UNDER_TOPn" for tucking into a pocket).  The engine checks
+        FaceState._select_layers: "ALL", front_at(pt, n) for a
+        front bundle, union(...) over points, orig_rect for one
+        region of the sheet); place is where the moved pieces land
+        ("TOP" above every staying face, "BOTTOM" below every
+        staying face, below(selector) / above(selector) relative
+        to named faces).  The engine checks
         area conservation and hinge coincidence/bending, so a flap
         that is attached elsewhere raises instead of tearing."""
         pairs = arrows if arrows and isinstance(arrows[0], list) else [arrows]
@@ -741,6 +787,7 @@ class VM:
         Records no panel; combine with show() on the same line to
         get an operation panel in the new orientation."""
         self.state = self.state.rotate(float(deg))
+        self._unrecorded_change = True
     def _show_turn_over(self):
         """Record the current state as a turn-over panel: the symbol
         is drawn on the pre-turn shape, as in the reference, and the
@@ -849,13 +896,19 @@ class VM:
                     fn = stack.pop()
                     args = stack[-arg:] if arg else []
                     if arg: del stack[-arg:]
-                    if isinstance(fn, tuple) and fn[0] == "fn":
-                        params, body = self.bc["functions"][fn[1]]
-                        if len(args) != len(params):
-                            raise TypeError(f"{fn[1]} takes {len(params)} args, got {len(args)}")
-                        stack.append(self._exec(body, dict(zip(params, args))))
-                    else:
-                        stack.append(fn(*args))
+                    # track the innermost call line so _record can
+                    # attribute each panel to its builtin call site
+                    prev_line, self._call_line = self._call_line, line
+                    try:
+                        if isinstance(fn, tuple) and fn[0] == "fn":
+                            params, body = self.bc["functions"][fn[1]]
+                            if len(args) != len(params):
+                                raise TypeError(f"{fn[1]} takes {len(params)} args, got {len(args)}")
+                            stack.append(self._exec(body, dict(zip(params, args))))
+                        else:
+                            stack.append(fn(*args))
+                    finally:
+                        self._call_line = prev_line
                 elif op == "RETURN": return stack.pop() if stack else None
                 elif op == "HALT": return None
                 else: raise RuntimeError(f"bad opcode {op}")

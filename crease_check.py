@@ -9,11 +9,25 @@ SPEC §19 の形式化。何を検査しているかの意味論を先に明記�
 いない（開いた折り目・人工的な面分割）状態を表す CP に対して、
 内部頂点（"B" 辺に接しない頂点）ごとに次を検査する:
 
-- 前川定理: |山の数 - 谷の数| = 2
+- 前川定理: 平らな（"F"）辺が無い頂点では |山の数 - 谷の数| = 2。
+  "F" 辺が f 本ある頂点では一般化した形
+  |山 - 谷| <= f + 2 かつ (山 - 谷 + f) は偶数、を検査する。
+  根拠: 前川定理は「すべての折り目が平らに畳まれた展開図」に
+  対する定理である。開いた折り目はシート上の折り目としては
+  存在するが現在は畳まれておらず、その両側の扇形は合体させても
+  剛体な1枚の扇形にはならない（合体した扇形は畳まれた楔の
+  どちら側でも異なる層位置を取りうる）ため、畳まれた折り目
+  だけに |M-V|=2 を課すのは定理の誤適用である（舟の中心頂点は
+  軸折り目2本が開いた状態で M3/V3、最終状態で M1/V5 となり、
+  どちらも物理的に実現可能な状態である）。開いた折り目を
+  どちら向きに畳んでも符号 ±1 を割り当てられ、割り当て後の
+  合計が ±2 になることが必要条件であり、それと同値なのが
+  上の不等式と偶奇条件である。"F" が無い場合は通常の前川定理
+  そのもので、M2/V2 のような不正な頂点は依然弾かれる。
 - 川崎定理: 頂点まわりの扇形角度を交互に足すと 180°（両方）
 
-"F" 辺は数えず、その両側の扇形は合体させる（畳まれていない辺は
-扇形を分けない）。"U"（未割り当て）辺が内部頂点に接していたら
+"F" 辺は山谷の数には数えず（上の一般化で本数だけ使う）、
+川崎の扇形は "F" 辺では分けない。"U"（未割り当て）辺が内部頂点に接していたら
 検査不能として違反に数える（allow_unassigned=True で許容）。
 
 折り途中の状態から取り出した CP にそのまま適用してよいか:
@@ -69,7 +83,8 @@ from dataclasses import dataclass, field
 
 from engine2 import FaceState, apply
 from fold_io import CreasePattern, state_to_crease_pattern
-from layer_order import (centroid as _centroid, find_layer_cycle,
+from layer_order import (centroid as _centroid,
+                         find_layer_cycle_exact as _find_cycle_exact,
                          intersection as _intersection,
                          validate_relations)
 
@@ -115,12 +130,29 @@ def check_maekawa_kawasaki(cp: CreasePattern,
             continue                      # 畳まれた折り目が無い頂点
         mountains = sum(a == "M" for _, a in mv)
         valleys = len(mv) - mountains
-        if abs(mountains - valleys) != 2:
+        flat = sum(a == "F" for a in assigns)
+        diff = mountains - valleys
+        if flat == 0:
+            maekawa_ok = abs(diff) == 2
+            requirement = "|M-V| must be 2"
+        else:
+            # Generalized Maekawa for a vertex with flat (open)
+            # creases: see module docstring.  Assigning each flat
+            # crease a sign must be able to make the total +-2.
+            # |diff| == 2 also passes: an artificial F subdivision
+            # (no crease record) does not change the vertex.
+            maekawa_ok = (abs(diff) == 2
+                          or (abs(diff) <= flat + 2
+                              and (diff + flat) % 2 == 0))
+            requirement = (f"|M-V| must be <= F+2 with matching "
+                           f"parity (F={flat})")
+        if not maekawa_ok:
             violations.append(Violation(
                 "maekawa",
                 f"vertex {v} {tuple(round(c, 3) for c in cp.vertices[v])}: "
-                f"M={mountains} V={valleys}, |M-V| must be 2",
-                vertex=v, data={"M": mountains, "V": valleys}))
+                f"M={mountains} V={valleys}, {requirement}",
+                vertex=v,
+                data={"M": mountains, "V": valleys, "F": flat}))
         # 川崎: M/V 辺だけの扇形（F 辺では扇形を分けない）
         x, y = cp.vertices[v]
         angles = sorted(math.atan2(cp.vertices[o][1] - y,
@@ -245,22 +277,30 @@ def overlap_above_pairs(state: FaceState):
     return [(r.above, r.below, r.area) for r in state.layer_relations]
 
 
+def find_layer_cycle_exact(state: FaceState):
+    """Exact layer-cycle detection by arrangement cells
+    (layer_order.find_layer_cycle_exact, shared with
+    validate_relations so construction/import and this checker
+    reject exactly the same states, thin common intersections
+    included).  Returns the cycle (face indices, first repeated
+    at the end) or None."""
+    found = _find_cycle_exact([f.folded for f in state.faces],
+                              state.layer_relations)
+    return found[1] if found else None
+
+
 def check_layer_relations(state: FaceState) -> list[Violation]:
     """部分順序の検査: 同じ点での閉路・重なる領域での矛盾。
 
-    織り込み（領域が違えば上下逆転）は違反ではない。"""
+    織り込み（領域が違えば上下逆転）は違反ではない。
+    validate_relations の閉路探索は配置セル方式で正確なので、
+    薄い共通部分の閉路もここで弾かれる（構築時・インポート時と
+    同じ判定）。"""
     polys = [f.folded for f in state.faces]
     try:
         validate_relations(polys, state.layer_relations)
     except ValueError as e:
         return [Violation("layer_cycle", str(e))]
-    cycle = find_layer_cycle(polys, state.layer_relations)
-    if cycle:
-        return [Violation(
-            "layer_cycle",
-            "layer relations cycle at a point: "
-            + " > ".join(str(c) for c in cycle),
-            faces=tuple(cycle), data={"cycle": cycle})]
     return []
 
 

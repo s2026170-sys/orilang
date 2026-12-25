@@ -329,7 +329,8 @@ print(f"panel 16 three mountains OK: neck {widths16[0]:.2f}, "
       f"centre {widths16[1]:.2f}, tail {widths16[2]:.2f}")
 
 # narrow_lower_point refuses non-bird-base geometry and re-narrowing
-for bad_args in [((0, 50), (50, 20.71067811865476), (0, 0), (_T, _T), "TOP_HALF"),
+for bad_args in [((0, 50), (50, 20.71067811865476), (0, 0), (_T, _T), "FRONT"),
+                 ((_A, 50), (50, _A), (0, 0), (_T, _T), "TOP_HALF"),
                  ((_A, 50), (50, _A), (0, 0), (_T, _T), "SIDEWAYS")]:
     try:
         states[10].narrow_lower_point(*bad_args)

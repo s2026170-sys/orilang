@@ -80,17 +80,16 @@ for name in ("cup2", "sink_closed", "balloon"):
     assert all(not v for v in result.values()), (name, result)
     print(f"{name} final: all checks clean")
 
-# 舟は最終状態で前川1件だけ残る: 中心頂点 (50,75) で軸折り目
-# 2本が平らに開いた状態（F）であり、畳まれた折り目だけ数えると
-# M3 V3 になる。記録上の軸折り目（両方 M）まで数えれば M5 V3 で
-# 前川を満たす。平らに開いた折り目の記録は古い場合があるため
-# （鶴では数えると19件違反）、一律には数えず既知の残件として
-# 数値を固定する（SPEC section 20）。
+# 舟の最終状態もクリーン: 中心頂点 (50,75) で軸折り目2本が
+# 平らに開いた状態（F）であり、畳まれた折り目だけでは M1 V5 に
+# なる。前川定理は全折り目が畳まれた展開図に対する定理なので、
+# 開いた折り目を含む頂点では一般化した形
+# |M-V| <= F+2（偶奇一致）を適用する（crease_check 冒頭参照）。
+# 旧固定値「前川1件」はこの定理適用形の誤りと、open_pocket_squash
+# の束順序・軸折り目記録の誤りによるものだった。
 boat = check_state(final_state("boat"))
-assert len(boat["crease_pattern"]) == 1, boat
-assert boat["crease_pattern"][0].kind == "maekawa"
-assert all(not boat[k] for k in boat if k != "crease_pattern"), boat
-print("boat final: Maekawa 1 (flat axis creases), rest clean")
+assert all(not v for v in boat.values()), boat
+print("boat final: all checks clean")
 
 # ---- 手作りフィクスチャ: 扇形 CP（中心が唯一の内部頂点）
 def fan_cp(angles_deg, assignments):
@@ -134,6 +133,22 @@ assert kinds(v) == {"unassigned": 1}, v
 assert check_maekawa_kawasaki(
     fan_cp([0, 90, 180, 270], ["V", "V", "V", "M"]),
     allow_unassigned=True) == []
+# 一般化前川: 平らに開いた折り目 F を含む頂点。舟中心のように
+# M3/V3/F2 や M1/V5/F2 は実現可能で通るが、|M-V| > F+2 や
+# 偶奇不一致は弾く。F が無い M2/V2 は上のとおり依然弾く。
+_angles = [0, 45, 90, 135, 180, 225, 270, 315]
+assert check_maekawa_kawasaki(fan_cp(
+    _angles, ["F", "M", "M", "M", "F", "V", "V", "V"])) == []
+assert check_maekawa_kawasaki(fan_cp(
+    _angles, ["F", "M", "V", "V", "F", "V", "V", "V"])) == []
+v = check_maekawa_kawasaki(fan_cp(
+    _angles, ["F", "M", "M", "M", "F", "M", "M", "M"]))
+assert kinds(v) == {"maekawa": 1}, v          # M6/V0/F2: 6 > 2+2
+v = check_maekawa_kawasaki(fan_cp(
+    [45, 90, 135, 180, 225, 270, 315],
+    ["M", "M", "M", "F", "V", "V", "V"]))
+assert kinds(v) == {"maekawa": 1}, v          # M3/V3/F1: 偶奇不一致
+print("generalized Maekawa (flat creases): valid pass, invalid rejected")
 print("handmade Maekawa/Kawasaki fixtures: valid pass, invalid rejected")
 
 # 構造違反: 2面に属する辺が B、1面だけの辺が V

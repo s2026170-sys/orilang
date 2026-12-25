@@ -25,7 +25,7 @@ assert "did you mean 'fold_p2p'" in expect_error(
     "paper(100);\nfold_pp((0, 0), (1, 1));", "undefined name")
 expect_error("fold_p2p((0, 0), (1, 1), VALLEY);", "no paper yet")
 expect_error("paper(100); fold_p2p((100,100),(0,0),VALLEY,\"TOP99\");",
-             "only 1 faces")
+             "global stack selectors are abolished")
 expect_error("paper(100); fold_p2p((100,100),(0,0),\"SIDEWAYS\");",
              "VALLEY or MOUNTAIN")
 print("error quality OK: line numbers, types, suggestions, no clamping")
@@ -82,16 +82,55 @@ assert vm.history[-1][0] == "CRIMP"
 expect_error("paper(100); crimp((0,50),(100,50),0);", "non-zero")
 print("crimp OK: one panel, offset checked")
 
-# selector counts: 0 / negative / TOP_HALF-as-layer-selector are
-# named errors, never slice accidents (front_at(pt,0) used to
-# select ALL layers via cand[-0:])
+# selector counts: 0 / negative are named errors, never slice
+# accidents (front_at(pt,0) used to select ALL layers via
+# cand[-0:])
 expect_error("paper(100); fold_flap([[(100,100),(0,0)]],(0,100),"
              "(100,0),front_at((50,50),0),\"TOP\",VALLEY);",
              "count must be >= 1")
-expect_error("paper(100); fold_p2p((100,100),(0,0),VALLEY,\"TOP0\");",
-             "count must be >= 1")
-expect_error("paper(100); fold_p2p((100,100),(0,0),VALLEY,\"TOP_HALF\");",
-             "only valid for open_pocket_squash")
-print("selector count validation OK")
+# Global stack selectors are abolished, not renamed: in a
+# partial layer order two disjoint faces are both topmost where
+# they lie, so any local-stack definition of "the top half / top
+# n faces" is symmetric in them and must take both or neither --
+# it cannot select exactly half / n of them.  The old list-order
+# meaning depended on face subdivision and tie-breaking.
+for bad in ("TOP", "TOP1", "TOP_HALF", "BOTTOM", "BOTTOM2",
+            "BOTTOM_HALF"):
+    expect_error(
+        f'paper(100); fold_p2p((100,100),(0,0),VALLEY,"{bad}");',
+        "global stack selectors are abolished")
+# Numeric placement depth is abolished for the same reason; the
+# wall a bundle goes under is named by place instead.
+for bad_place in ('"INSIDE"', '"UNDER_TOP2"'):
+    expect_error(
+        "paper(100); fold_p2p((100,100),(0,0),VALLEY);"
+        "fold_flap([[(0,0),(50,50)]],(0,50),(50,0),"
+        f"front_at((10,10),1),{bad_place},VALLEY);",
+        "abolished")
+print("selector counts + abolished global selectors OK")
+
+# union(...) names a bundle covering two places (a pocket wall
+# over both halves); below(selector) places a bundle under a
+# named face; lift defaults to the front layer at its point.
+vm = run_source(
+    "paper(100); fold_p2p((100,100),(0,0),VALLEY);"
+    "fold_flap([[(0,0),(50,50)]],(0,50),(50,0),"
+    "union(front_at((25,25),1),back_at((25,25),1)),TOP,VALLEY);")
+assert len(vm.state.faces) == 4, len(vm.state.faces)
+vm = run_source(
+    "paper(100); fold_p2p((100,100),(0,0),VALLEY);"
+    "fold_flap([[(0,0),(50,50)]],(0,50),(50,0),"
+    "front_at((10,10),1),below(back_at((10,10),1)),VALLEY);")
+stack = vm.state.stack_at((40, 40))
+moved = [i for i, f in enumerate(vm.state.faces)
+         if any(abs(x - 100) < 1e-6 and abs(y - 100) < 1e-6
+                for x, y in f.orig)
+         and len(f.orig) == 3]
+assert stack[0] in moved, (stack, moved)   # under the back face
+vm = run_source(
+    "paper(100); fold_p2p((100,100),(0,0),VALLEY);"
+    "lift((0,0),(50,50));")
+assert len(vm.state.faces) == 3
+print("union / below(selector) / lift-by-place OK")
 
 print("all language tests passed")

@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=61", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "orilang"
+version = "0.1.0"
+description = "OriLang: an executable, validated language for origami diagrams (face-graph engine, bytecode VM, panel validator, FOLD I/O)"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+keywords = ["origami", "fold", "diagram", "compiler", "validator"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Mathematics",
+]
+
+[project.optional-dependencies]
+png = ["Pillow>=9"]
+
+[project.scripts]
+orilang = "orilang_cli:main"
+
+# Flat layout on purpose: the test suite and render scripts import
+# these modules directly (engine2, compiler, validate, ...), so the
+# distribution ships the same top-level modules instead of moving
+# them under a package directory.  Only the library modules are
+# distributed; tests, label/render scripts and examples stay in
+# the repository (examples are in the sdist via MANIFEST.in).
+[tool.setuptools]
+py-modules = [
+    "orilang",
+    "engine2",
+    "layer_order",
+    "compiler",
+    "validate",
+    "fold_io",
+    "crease_check",
+    "diagram_symbols",
+    "diagram_render",
+    "orilang_cli",
+]

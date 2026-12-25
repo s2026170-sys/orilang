@@ -80,14 +80,16 @@ def main():
         "right-isosceles", "squash with non-vertex corner")
 
     # Wrong wall identity: the far sheet half (the old program)
-    # and stack halves are half-area but not pocket walls --
+    # and the back wall are half-area but not the front wall --
+    # global stack-half selectors are abolished outright --
     # exact hinge coincidence + front seed reject them.  Before
     # these checks 44/44 half-area subsets were accepted.  The
     # right-side bundle is the mirror squash and stays valid.
     for wall, needle in (
             ("orig_rect(0,75,100,150)", "not a pocket wall"),
-            ('"TOP_HALF"', "not a pocket wall"),
-            ('"BOTTOM_HALF"', "not the front wall")):
+            ('"TOP_HALF"', "abolished"),
+            ('"BOTTOM_HALF"', "abolished"),
+            ):
         expect_error(
             hat + "open_pocket_squash((50,75),(0,25),(100,25),"
             + wall + ");", needle, f"squash with wall {wall}")

@@ -10,7 +10,7 @@ check("paper(100); let i=0; while i<3 { i=i+1; } print(i);")
 check("paper(100); for i in range(10) { if i==2 { break; } print(i); }")
 # impossible fold must be rejected
 try:
-    check("paper(100); fold_p2p((0,0),(100,100),VALLEY); fold_p2p((100,0),(0,100),VALLEY); fold_line((50,50),(50,100),1,VALLEY,TOP);")
+    check("paper(100); fold_p2p((0,0),(100,100),VALLEY); fold_p2p((100,0),(0,100),VALLEY); fold_line((50,50),(50,100),1,VALLEY,front_at((25,75),1));")
     raise AssertionError("impossible fold was accepted")
 except RuntimeError as e:
     assert "tear" in str(e), e

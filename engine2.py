@@ -11,7 +11,9 @@ Layer order is a region-wise partial order, not the bottom->top
 face list (SPEC section 19, layer_order.py): FaceState.layer_relations
 holds (above, below, region) facts over folded-plane regions, so a
 woven state -- A over B here, under B there -- is representable.
-The face list remains as a view for stack-position selectors.
+The face list remains only as a view / tie-break; layer
+selectors name faces by place or sheet identity (front_at,
+orig_region, union), never by global list position.
 Mountain/valley history is likewise state: FaceState.creases records
 (original-sheet segment, kind) with the kind relative to the FRONT
 side of the sheet, appended by every operation that folds a crease,
@@ -748,7 +750,10 @@ class FaceState:
         explicit = (new_creases[len(self.creases):]
                     if new_creases[:len(self.creases)] == self.creases
                     else ())
-        # Candidate hinge pairs share an original-sheet vertex.
+        # Candidate hinge pairs share an original-sheet vertex,
+        # or share a collinear overlapping original edge segment
+        # (T-junction: a face whose edge is a subsegment of a
+        # longer edge of another face, sharing no vertex with it).
         by_vertex: dict[tuple[int, int], list[int]] = {}
         for i, face in enumerate(faces):
             for p in face.orig:
@@ -761,6 +766,31 @@ class FaceState:
                 for b in idxs:
                     if a < b:
                         candidates.add((a, b))
+        by_line: dict[tuple, list[tuple[int, float, float]]] = {}
+        for i, face in enumerate(faces):
+            for k in range(len(face.orig)):
+                p0 = face.orig[k]
+                p1 = face.orig[(k + 1) % len(face.orig)]
+                dx, dy = p1[0] - p0[0], p1[1] - p0[1]
+                norm = math.hypot(dx, dy)
+                if norm < 1e-12:
+                    continue
+                dx, dy = dx / norm, dy / norm
+                if dx < -1e-12 or (abs(dx) <= 1e-12 and dy < 0):
+                    dx, dy = -dx, -dy
+                offset = -dy * p0[0] + dx * p0[1]
+                key = (round(dx, 6), round(dy, 6), round(offset, 6))
+                t0 = dx * p0[0] + dy * p0[1]
+                t1 = dx * p1[0] + dy * p1[1]
+                by_line.setdefault(key, []).append(
+                    (i, min(t0, t1), max(t0, t1)))
+        for segs in by_line.values():
+            for a in range(len(segs)):
+                for b in range(a + 1, len(segs)):
+                    i, lo_i, hi_i = segs[a]
+                    j, lo_j, hi_j = segs[b]
+                    if i != j and min(hi_i, hi_j) - max(lo_i, lo_j) > 1e-9:
+                        candidates.add((min(i, j), max(i, j)))
         auto = []
         recorded = list(new_creases)
         for i, j in sorted(candidates):
@@ -827,19 +857,23 @@ class FaceState:
         if isinstance(layers, tuple):
             return self._select_layers(layers)
         if layers == "ALL": return set(range(n))
-        if layers in ("TOP_HALF", "BOTTOM_HALF"):
-            raise ValueError(f"{layers} is only valid for "
-                             "open_pocket_squash, not a layer selector")
-        if layers.startswith("TOP"):
-            k = int(layers[3:] or 1)
-            if k < 1: raise ValueError(f"TOP{k}: count must be >= 1")
-            if k > n: raise ValueError(f"TOP{k}: only {n} faces in the stack")
-            return set(range(n-k, n))
-        if layers.startswith("BOTTOM"):
-            k = int(layers[6:] or 1)
-            if k < 1: raise ValueError(f"BOTTOM{k}: count must be >= 1")
-            if k > n: raise ValueError(f"BOTTOM{k}: only {n} faces in the stack")
-            return set(range(k))
+        if isinstance(layers, str) and layers.startswith(
+                ("TOP", "BOTTOM")):
+            # Global stack selectors are abolished, not renamed:
+            # in a partial order two disjoint faces are both
+            # topmost where they lie, and any definition of "the
+            # top half / top n faces" from local stacks alone is
+            # symmetric in them, so it must take both or neither
+            # -- it cannot select exactly half / n of them.  The
+            # old list-order meaning depended on face subdivision
+            # and tie-breaking, i.e. on representation, not paper.
+            # Name the faces by place or identity instead.
+            raise ValueError(
+                f"{layers}: global stack selectors are abolished "
+                "(a partial layer order has no top half / top n "
+                "faces; disjoint faces are both topmost).  Name "
+                "the bundle by place or identity: front_at(pt, n), "
+                "back_at(pt, n), union(...), orig_rect(...)")
         if layers.startswith("AT"):
             px, py = (float(v) for v in layers[3:-1].split(","))
             # topmost in the local stack there (partial order),
@@ -911,7 +945,12 @@ class FaceState:
     def _select_layers(self, layers) -> set[int]:
         """Layer selection for fold_selected.
 
-        - "ALL", "TOPn", "BOTTOMn": stack position over all faces.
+        - "ALL": every face.  Global "TOPn"/"BOTTOMn"/"TOP_HALF"
+          selectors are abolished (see _select): a partial order
+          has no global top.
+        - front_at(pt, n) / back_at(pt, n), and their union(...)
+          over several points (a wall covering two halves of a
+          pocket is named at a point in each half).
         - "AT(x,y):TOPn" / "AT(x,y):BOTTOMn": the top/bottom n faces
           covering the folded point (x, y) -- e.g. the front bundle
           at a point, leaving the layers under it in place.
@@ -965,6 +1004,15 @@ class FaceState:
                             "first (exact sheet-region identity)")
                 if not sel:
                     raise ValueError("orig_region: no face in that sheet region")
+                return sel
+            if kind == "UNION":
+                if not data:
+                    raise ValueError("union: no selectors given")
+                sel = set()
+                for sub in data:
+                    sel |= self._select_layers(sub)
+                if not sel:
+                    raise ValueError("union: selects no faces")
                 return sel
             if kind == "ORIG_RECT":
                 x1, y1, x2, y2 = data
@@ -1070,10 +1118,15 @@ class FaceState:
         are split by the crease (preimage in the original sheet) and
         the src-side pieces reflect rigidly; unselected faces and
         the staying pieces do not move, so a front bundle can fold
-        while the layers under it stay (kabuto flaps, horns, band),
-        and a point can tuck inside the stack (place="UNDER_TOPn"
-        inserts the moved pieces below the top n staying faces;
-        "TOP"/"BOTTOM" put them on top of / under the whole stack).
+        while the layers under it stay (kabuto flaps, horns, band).
+        Placement: "TOP"/"BOTTOM" put the moved pieces above /
+        below every staying face (well-defined in a partial
+        order); below(selector) / above(selector) insert them
+        below / above the named staying faces, e.g. below the
+        front wall of a pocket.  A numeric stack depth
+        ("INSIDE", "UNDER_TOPn") is abolished: the top n staying
+        faces in list order need not cover the landing place, so
+        depth in the global list is not a physical place.
 
         Unlike fold_line(allow_bend=True) this never skips the tear
         check: every orig-shared edge split by the fold must either
@@ -1087,6 +1140,20 @@ class FaceState:
         if abs(side_of(src, a, b)) < 1e-9:
             raise ValueError("fold_selected: src lies on the crease")
         sel = self._select_layers(layers)
+        if isinstance(place, tuple):
+            if len(place) != 3 or place[0] != "PLACE" \
+                    or place[1] not in ("BELOW", "ABOVE"):
+                raise ValueError(f"fold_selected: bad place {place!r}")
+            named = self._select_layers(place[2])
+            if insert_below is not None or insert_above is not None:
+                raise ValueError("fold_selected: place selector "
+                                 "with insert_below/insert_above")
+            if place[1] == "BELOW":
+                insert_below = named
+            else:
+                insert_below = set(range(len(self.faces)))
+                insert_above = named
+            place = "TOP"      # handled by insert_below below
         move_positive = side_of(src, a, b) > 0
         pieces: list[tuple[Face, bool, int]] = []
         for i, face in enumerate(self.faces):
@@ -1144,8 +1211,11 @@ class FaceState:
                 raise ValueError("fold_selected: insert_below faces do not stay")
             k = min(idx)
             if insert_above is not None:
+                above_faces = (insert_above
+                               if isinstance(insert_above, (set, list))
+                               else {insert_above})
                 above = [k2 for k2, o in enumerate(stay_orig)
-                         if o == insert_above]
+                         if o in above_faces]
                 if not above:
                     raise ValueError(
                         "fold_selected: insert_above face does not stay")
@@ -1159,11 +1229,14 @@ class FaceState:
             faces = stay + moved[::-1]
         elif place == "BOTTOM":
             faces = moved + stay
-        elif place == "INSIDE" or place.startswith("UNDER_TOP"):
-            n = 1 if place == "INSIDE" else int(place[9:] or 1)
-            if n > len(stay):
-                raise ValueError(f"fold_selected: place {place} deeper than stack")
-            faces = stay[:-n] + moved[::-1] + stay[-n:] if n else stay + moved[::-1]
+        elif place == "INSIDE" or (isinstance(place, str)
+                                   and place.startswith("UNDER_TOP")):
+            raise ValueError(
+                f"fold_selected: place {place!r} is abolished "
+                "(numeric depth in the global list is not a "
+                "physical place); use below(front_at(pt, n)) to "
+                "name the wall the pieces go under, or "
+                "tuck_into_pocket")
         else:
             raise ValueError(f"fold_selected: bad place {place!r}")
         total = sum(area(f.folded) for f in faces)
@@ -1816,8 +1889,12 @@ class FaceState:
         two walls each fold in half along the axis and land on
         opposite halves of the square.
 
-        front_wall names the front wall group (a layer selector,
-        or "TOP_HALF"/"BOTTOM_HALF" for the stack half by area):
+        front_wall names the front wall group with a
+        face-relative layer selector (front_at at a point in the
+        wall, union(...) over points in each half of the wall,
+        orig_rect for a sheet region).  There is no "top half of
+        the stack" selector: in a partial order the wall is
+        physical information the program must name by place.
         which faces form which wall is physical information the
         outline does not carry -- hinge coincidence alone does
         not determine it, because several hinges land on the same
@@ -1861,33 +1938,18 @@ class FaceState:
             perp = (-perp[0], -perp[1])
         NR = (mid[0] + perp[0] * L / 2, mid[1] + perp[1] * L / 2)
         NL = (mid[0] - perp[0] * L / 2, mid[1] - perp[1] * L / 2)
-        if front_wall in ("TOP_HALF", "BOTTOM_HALF"):
-            order = (range(len(self.faces) - 1, -1, -1)
-                     if front_wall == "TOP_HALF"
-                     else range(len(self.faces)))
-            front_sel, total = set(), 0.0
-            for i in order:
-                if total >= self.area / 2 - 1e-6:
-                    break
-                front_sel.add(i)
-                total += area(self.faces[i].folded)
-            if abs(total - self.area / 2) > 1e-6:
-                raise ValueError(
-                    f"open_pocket_squash: {front_wall} is not "
-                    "exactly half the sheet area")
-        else:
-            front_sel = self._select_layers(front_wall)
-            total = sum(area(self.faces[i].folded) for i in front_sel)
-            if abs(total - self.area / 2) > 1e-6:
-                raise ValueError(
-                    "open_pocket_squash: front wall must be exactly "
-                    f"half the sheet area (got {total} of "
-                    f"{self.area}); name the whole pocket wall")
+        front_sel = self._select_layers(front_wall)
+        total = sum(area(self.faces[i].folded) for i in front_sel)
+        if abs(total - self.area / 2) > 1e-6:
+            raise ValueError(
+                "open_pocket_squash: front wall must be exactly "
+                f"half the sheet area (got {total} of "
+                f"{self.area}); name the whole pocket wall")
         # Wall identity seed: the front wall is the wall whose
         # exterior faces the viewer, so at the pocket centroid
         # the topmost face belongs to it and the bottommost does
-        # not.  This rejects the complement wall and BOTTOM_HALF
-        # naming; the exact-hinge check below rejects the rest
+        # not.  This rejects naming the complement (back) wall;
+        # the exact-hinge check below rejects the rest
         # (44/44 half-area subsets passed before these checks).
         cen = ((apex[0] + left[0] + right[0]) / 3,
                (apex[1] + left[1] + right[1]) / 3)
@@ -1904,7 +1966,7 @@ class FaceState:
                 [apex, left, M], [apex, B, X])
             maps[(is_front, "R")] = _affine_map(
                 [apex, right, M], [apex, B, X])
-        left_pieces, right_pieces = [], []
+        left_pieces, right_pieces = [], []  # (is_front, piece)
         sides_by_face: dict[int, set] = {}
         for i, face in enumerate(self.faces):
             inv = invert(face.mat)
@@ -1926,8 +1988,25 @@ class FaceState:
                 piece = Face(part, compose(
                     maps[(i in front_sel, side)], face.mat))
                 (left_pieces if side == "L"
-                 else right_pieces).append(piece)
-        faces = right_pieces[::-1] + left_pieces[::-1]
+                 else right_pieces).append((i in front_sel, piece))
+        # Bundle order: left-side pieces below right-side pieces.
+        # Within a side, the front-wall subgroup sits below the
+        # back-wall subgroup, and a subgroup whose map flips it
+        # over (orientation-reversing: front-right and back-left)
+        # reverses its internal stack order, exactly as a bundle
+        # flipping over must.  The old whole-group reversal
+        # reversed subgroups that only rotate in the plane,
+        # putting the wall layers in an impossible order.
+        def _ordered(pieces, side):
+            out = []
+            for is_front in (True, False):
+                sub = [pc for f, pc in pieces if f == is_front]
+                m = maps[(is_front, side)]
+                if m[0] * m[3] - m[1] * m[2] < 0:
+                    sub.reverse()
+                out.extend(sub)
+            return out
+        faces = _ordered(left_pieces, "L") + _ordered(right_pieces, "R")
         square = [apex, NR, B, NL]
         for f in faces:
             for p in f.folded:
@@ -1973,9 +2052,18 @@ class FaceState:
         creases = self.creases
         for is_front, kind in ((True, "VALLEY"),
                                (False, "MOUNTAIN")):
+            # Only faces the axis actually cuts through (vertices
+            # strictly on both sides of the axis line): a face
+            # that merely has a pre-existing edge lying on the
+            # axis line would otherwise get that crease's record
+            # overwritten with the axis kind.
             sel = {i for i, f in enumerate(self.faces)
                    if (i in front_sel) == is_front
                    and any(math.dist(p, apex) < 1e-6
+                           for p in f.folded)
+                   and any(side_of(p, apex, M) > 1e-9
+                           for p in f.folded)
+                   and any(side_of(p, apex, M) < -1e-9
                            for p in f.folded)}
             creases = self._creases_with(sel, apex, M, kind,
                                          base=creases)
@@ -2026,9 +2114,17 @@ class FaceState:
         moved = [Face(f.orig, compose(refl, f.mat)) for f, m in pieces if m]
         if place == "TOP": faces = stay + moved[::-1]
         elif place == "BOTTOM": faces = moved + stay
-        elif place == "INSIDE": faces = stay[:-1] + moved[::-1] + stay[-1:] if stay else moved
-        elif kind == "VALLEY": faces = stay + moved[::-1]
-        else: faces = moved + stay
+        elif place == "AUTO":
+            faces = (stay + moved[::-1] if kind == "VALLEY"
+                     else moved + stay)
+        elif place == "INSIDE":
+            raise ValueError(
+                "fold_line: place 'INSIDE' is abolished (numeric "
+                "depth in the global list is not a physical "
+                "place); use fold_flap with below(front_at(pt, n)) "
+                "or tuck_into_pocket")
+        else:
+            raise ValueError(f"fold_line: bad place {place!r}")
         return self._spawn(faces,
                            creases=self._creases_with(sel, a, b, kind))
 
@@ -2103,16 +2199,34 @@ class FaceState:
         # of one side of the square on top, and the next operation
         # (petal fold) would find no outer wall on the other side.
         base_pieces, corner_pieces = [], []
+        def _flips(src, dst):
+            def sa(t):
+                return ((t[1][0] - t[0][0]) * (t[2][1] - t[0][1])
+                        - (t[1][1] - t[0][1]) * (t[2][0] - t[0][0]))
+            return sa(src) * sa(dst) < 0
         for wall, side in walls:
+            # Collect each wall's pieces separately: a subgroup
+            # whose map flips it over reverses its internal stack
+            # order (a flipping bundle must), a rotating subgroup
+            # keeps it.  Appending both walls in list order put
+            # the quarter-vertex sectors in the impossible
+            # B,F,F,B stack (kohaku Maekawa M2/V2).
+            wall_base, wall_corner = [], []
             for face in wall:
                 if not _clip_poly(face.folded, [apex, corner, base]):
                     raise ValueError("collapse_pocket: flap face outside the triangle")
                 pc = _piece(face, [apex, corner, mid], [apex, base, side])
                 if pc:
-                    corner_pieces.append(pc)
+                    wall_corner.append(pc)
                 pc = _piece(face, [apex, mid, base], [apex, side, base])
                 if pc:
-                    base_pieces.append(pc)
+                    wall_base.append(pc)
+            if _flips([apex, corner, mid], [apex, base, side]):
+                wall_corner.reverse()
+            if _flips([apex, mid, base], [apex, side, base]):
+                wall_base.reverse()
+            base_pieces.extend(wall_base)
+            corner_pieces.extend(wall_corner)
         faces = list(stay) + base_pieces + corner_pieces
         _check_state(faces, math.sqrt(self.area), "collapse_pocket")
         return self._spawn(faces)
@@ -2192,17 +2306,25 @@ class FaceState:
             return ((cen[0] - O[0]) * axis[1] - (cen[1] - O[1]) * axis[0]) * \
                    ((L[0] - O[0]) * axis[1] - (L[1] - O[1]) * axis[0]) > 0
         inner_rest, inner_moved = [], []
+        inner_moved_by_side = {True: [], False: []}
         for face in inner:
-            if is_left(face):
+            left_side = is_left(face)
+            if left_side:
                 src_piece, dst_piece, rest_region = [L, A, O], [M, A, O], [O, C, A]
             else:
                 src_piece, dst_piece, rest_region = [R, B, O], [M, B, O], [O, C, B]
             moved = _piece(face, src_piece, dst_piece)
             stayed = _piece(face, rest_region, rest_region)
             if moved:
-                inner_moved.append(moved)
+                inner_moved_by_side[left_side].append(moved)
             if stayed:
                 inner_rest.append(stayed)
+        # Inner moved pieces reflect across the kite creases:
+        # each side bundle flips over, reversing its internal
+        # stack order.  Without this the quarter vertices land
+        # in the impossible interleaved stack (M2/V2).
+        inner_moved = (inner_moved_by_side[True][::-1]
+                       + inner_moved_by_side[False][::-1])
         if not inner_moved:
             raise ValueError("petal_fold: inner wall does not split as expected")
         faces = (list(stay) + inner_rest + outer_by_region[3] + inner_moved
@@ -2290,7 +2412,98 @@ class FaceState:
                            creases=self._creases_with(sel, a, b,
                                                       "VALLEY"))
 
-    def narrow_lower_point(self, left, right, bottom, axis, which="TOP_HALF"):
+    def _front_back_groups(self, wide, what):
+        """Split wide faces into front/back groups by local stack.
+
+        A wide face is FRONT if, at every point of its polygon,
+        it lies in the upper half of the local stack of wide
+        faces covering that point, and BACK if it always lies in
+        the lower half.  The polygon is subdivided by every other
+        wide face (arrangement cells, on which the covering set
+        is constant), and the relations must decide the face
+        against every other wide face covering each cell: list
+        order is never consulted.  A face that is upper-half in
+        one region and lower-half in another (woven across the
+        interface), or a cell whose wide stack is odd (the
+        interface would run through a middle layer), has no
+        front/back group and raises instead of being assigned by
+        list position.  When the split exists it is a partition
+        and each group has exactly half the wide area: integrate
+        the covering count over the plane -- at each point half
+        the covering wide faces are front."""
+        wide_set = set(wide)
+        groups = {"FRONT": set(), "BACK": set()}
+        for i in wide:
+            cells = [self.faces[i].folded]
+            for j in wide:
+                if j == i:
+                    continue
+                poly = self.faces[j].folded
+                if not _bbox_overlap(_bbox(self.faces[i].folded),
+                                     _bbox(poly)):
+                    continue
+                split = []
+                for cell in cells:
+                    if not _bbox_overlap(_bbox(cell), _bbox(poly)):
+                        split.append(cell)
+                        continue
+                    inside = _intersection(cell, poly)
+                    if not inside:
+                        split.append(cell)
+                        continue
+                    outside = _subtract_convex(cell, poly)
+                    if not outside:
+                        split.append(cell)
+                        continue
+                    split.append(inside)
+                    split.extend(outside)
+                cells = split
+                if len(cells) > 4096:
+                    raise ValueError(
+                        f"{what}: front/back arrangement too "
+                        "complex; cannot identify the groups")
+            kinds = set()
+            for cell in cells:
+                if _poly_area(cell) <= 1e-9:
+                    continue
+                cen = _centroid(cell)
+                stack = [k for k in self.stack_at(cen)
+                         if k in wide_set]
+                if i not in stack:
+                    continue
+                if len(stack) % 2:
+                    raise ValueError(
+                        f"{what}: odd local stack of {len(stack)} "
+                        f"wide faces at {cen}; the front/back "
+                        "interface would run through a middle layer")
+                for j in stack:
+                    if j != i and self.above_at(i, j, cen) is None:
+                        raise ValueError(
+                            f"{what}: layer relations do not decide "
+                            f"faces {i} and {j} at {cen}; cannot "
+                            "identify front/back groups from the "
+                            "partial order")
+                kinds.add("FRONT" if stack.index(i) >= len(stack) // 2
+                          else "BACK")
+            if len(kinds) != 1:
+                raise ValueError(
+                    f"{what}: face {i} is in the upper half of its "
+                    "local stack in one region and the lower half "
+                    "in another (woven across the front/back "
+                    "interface); it has no front/back group")
+            groups[kinds.pop()].add(i)
+        front_area = sum(area(self.faces[i].folded)
+                         for i in groups["FRONT"])
+        back_area = sum(area(self.faces[i].folded)
+                        for i in groups["BACK"])
+        if abs(front_area - back_area) > 1e-6:
+            raise ValueError(
+                f"{what}: front/back groups have unequal area "
+                f"({front_area} vs {back_area}); not a bird-base "
+                "front/back split")
+        return groups
+
+    def narrow_lower_point(self, left, right, bottom, axis, which="FRONT"):
         """Fold the lower edges of a bird base to the centre line
         (crane reference step 12).  The central part of the upper
         thick triangle stays wide, but the flap is NOT only the
@@ -2309,11 +2522,16 @@ class FaceState:
         selected face is split by its side's crease line (bottom ->
         crease top on the upper edge) and the side-corner piece is
         reflected rigidly onto the centre line; the rest stays.
-        which selects the layer group: "TOP_HALF" folds the front
-        half of the side-corner stack (first side), "ALL" folds
-        every remaining wide side-corner face (the back half, after
-        turning over; the already-folded front pieces no longer
-        contain a side corner, so they are not selected again).
+        which selects the layer group by local stack, not by
+        list position: "FRONT" folds the wide faces that lie in
+        the upper half of the local wide-face stack everywhere on
+        their polygon (first side; see _front_back_groups),
+        "BACK" the lower-half faces, and "ALL" every remaining
+        wide side-corner face (the back half, after turning over;
+        the already-folded front pieces no longer contain a side
+        corner, so they are not selected again).  The old
+        "TOP_HALF" (upper half of the face list) is abolished:
+        list position is representation, not paper.
         Moved pieces land on top (valley fold).  Area conservation
         and hinge coincidence/bending are checked; a torn hinge
         raises instead of producing a plausible outline."""
@@ -2325,16 +2543,18 @@ class FaceState:
         if not wide:
             raise ValueError("narrow_lower: no wide side-corner faces "
                              "(already narrowed, or not a bird base)")
-        if which == "TOP_HALF":
-            if len(wide) % 2:
-                raise ValueError("narrow_lower: odd number of flap faces, "
-                                 "cannot split front/back halves")
-            sel = set(wide[len(wide) // 2:])
+        if which in ("FRONT", "BACK"):
+            sel = self._front_back_groups(wide, "narrow_lower")[which]
         elif which == "ALL":
             sel = set(wide)
+        elif which in ("TOP_HALF", "BOTTOM_HALF"):
+            raise ValueError(
+                f"narrow_lower: which={which!r} is abolished "
+                "(global list half); use FRONT or BACK, defined "
+                "by the local stack at each point")
         else:
             raise ValueError(f"narrow_lower: bad which={which!r} "
-                             "(use TOP_HALF or ALL)")
+                             "(use FRONT, BACK or ALL)")
         for i in sel:
             has_l = any(math.dist(p, L) < 1e-6 for p in self.faces[i].folded)
             has_r = any(math.dist(p, R) < 1e-6 for p in self.faces[i].folded)
@@ -2582,6 +2802,309 @@ class FaceState:
                                          base=creases)
         return self._spawn(faces, creases=creases)
 
+    def _sink_walls(self, staying, sunk, tip, dst, A, B, tip_orig):
+        """Identify the front/back pocket walls for a closed sink
+        from layer relations and hinge connections, not from area.
+
+        staying / sunk are (ancestor face index, piece) lists in
+        pre-sink order (sunk pieces carry their pre-reflection
+        polygon).  The sunk bundle must lie above every back-wall
+        piece and below every front-wall piece wherever it lands
+        (the landing triangle A-B-dst).  That condition, plus the
+        physical identity of the walls, is a constraint system
+        over FRONT/BACK per staying piece:
+
+        - Order: if staying piece X is above Y over a positive
+          area (pre-sink relations, clipped to the pieces), Y
+          front implies X front and X back implies Y back -- no
+          back piece may lie above a front piece, or the bundle
+          could not pass between them there.  Relations must
+          decide every staying pair overlapping the landing
+          triangle; an undecided pair there means the partial
+          order does not determine where the bundle goes.
+        - Mouth hinges: a folded hinge on the tip->dst line
+          between staying pieces that overlap on the same side of
+          it, are adjacent in the local stack over the landing
+          triangle, show FRONT side over BACK side (a viewer
+          mountain, invariant under turn_over), and whose shared
+          sheet edge lies on a line through a tip vertex, is the
+          pocket mouth: its upper piece is front wall, its lower
+          piece back wall.  (The tip-line condition is what
+          distinguishes the mouth from an unrelated folded flap
+          elsewhere; a line, not an endpoint, because marking
+          the sink crease subdivides the mouth hinge and the
+          staying subsegment no longer ends at the tip vertex.)
+        - Flat hinges: staying pieces sharing a folded hinge and
+          lying on opposite sides of it are coplanar parts of one
+          wall sheet, so they take the same wall.  This carries
+          the identification from the landing triangle out to the
+          rest of each wall through precrease subdivisions.
+        - Exterior: a staying piece that is topmost somewhere
+          over the landing triangle is front wall there; bottom-
+          most somewhere, back wall.  A piece that is both would
+          leave the bundle exposed on one side and is rejected.
+
+        The implications and seeds must determine every piece
+        uniquely (reachability in the implication graph: a value
+        is impossible if it forces both values of some piece or
+        the opposite of a seed).  If a piece is free, the walls
+        are not identified by the paper's relations and hinges
+        and the sink is rejected rather than guessed -- area
+        equality was only ever a proxy for this identification,
+        and it fails exactly when the walls are unequal (a flap
+        of back-wall material folded over the front exterior
+        before sinking).  Both walls must cover the landing
+        triangle, and the sunk bundle must not be woven against
+        its own stack order over the cap."""
+        landing = [A, B, dst]
+        # relations between staying pieces, clipped to the pieces
+        rels = []
+        for ai, (anc_i, fi) in enumerate(staying):
+            for bi, (anc_j, fj) in enumerate(staying):
+                if ai == bi:
+                    continue
+                overlap = _intersection(fi.folded, fj.folded)
+                if not overlap:
+                    continue
+                for r in self.layer_relations:
+                    if r.above == anc_i and r.below == anc_j:
+                        reg = _intersection(r.region, overlap)
+                        if reg and _poly_area(reg) > 1e-7:
+                            rels.append((ai, bi, reg))
+        # relations must decide staying pairs over the landing
+        for ai in range(len(staying)):
+            for bi in range(ai + 1, len(staying)):
+                overlap = _intersection(staying[ai][1].folded,
+                                        staying[bi][1].folded)
+                if not overlap:
+                    continue
+                overlap = _intersection(overlap, landing)
+                if not overlap or _poly_area(overlap) <= 1e-7:
+                    continue
+                pieces = [overlap]
+                for x, y, reg in rels:
+                    if {x, y} == {ai, bi}:
+                        pieces = [q for piece in pieces
+                                  for q in _subtract_convex(piece, reg)]
+                if sum(_poly_area(q) for q in pieces) > 1e-6:
+                    raise ValueError(
+                        "sink_closed: layer relations do not decide "
+                        f"staying pieces of faces {staying[ai][0]} "
+                        f"and {staying[bi][0]} over the landing "
+                        "triangle; where the sunk bundle passes "
+                        "between the walls is not determined")
+        # the sunk bundle must keep its stack order over the cap
+        for pi in range(len(sunk)):
+            for pj in range(pi + 1, len(sunk)):
+                anc_i, cap_i = sunk[pi]
+                anc_j, cap_j = sunk[pj]
+                overlap = _intersection(cap_i, cap_j)
+                if not overlap or _poly_area(overlap) <= 1e-7:
+                    continue
+                for r in self.layer_relations:
+                    if r.above == anc_i and r.below == anc_j:
+                        reg = _intersection(r.region, overlap)
+                        if reg and _poly_area(reg) > 1e-7:
+                            raise ValueError(
+                                "sink_closed: sunk bundle is woven "
+                                f"against its stack order (face "
+                                f"{anc_i} is above face {anc_j} over "
+                                "part of the cap but below it in the "
+                                "bundle); a closed sink keeps the "
+                                "bundle overlapped as it was")
+        implications = set()
+        seeds = {}
+
+        def imply(a, b):
+            implications.add((a, b))
+
+        def seed(idx, value):
+            seeds.setdefault(idx, set()).add(value)
+
+        for x, y, _reg in rels:
+            imply((y, 1), (x, 1))
+            imply((x, 0), (y, 0))
+        # hinges between staying pieces
+        for ai in range(len(staying)):
+            for bi in range(ai + 1, len(staying)):
+                fi, fj = staying[ai][1], staying[bi][1]
+                seg = shared_edge(fi, fj)
+                if not seg:
+                    continue
+                p = [apply(fi.mat, seg[0]), apply(fi.mat, seg[1])]
+                q = [apply(fj.mat, seg[0]), apply(fj.mat, seg[1])]
+                gap = min(max(math.dist(p[0], q[0]),
+                              math.dist(p[1], q[1])),
+                          max(math.dist(p[0], q[1]),
+                              math.dist(p[1], q[0])))
+                if gap > 1e-6:
+                    continue
+                ci = _centroid(fi.folded)
+                cj = _centroid(fj.folded)
+                si = side_of(ci, p[0], p[1])
+                sj = side_of(cj, p[0], p[1])
+                if si * sj < 0:
+                    # flat hinge: one wall sheet
+                    imply((ai, 1), (bi, 1))
+                    imply((bi, 1), (ai, 1))
+                    imply((ai, 0), (bi, 0))
+                    imply((bi, 0), (ai, 0))
+                    continue
+                if si * sj <= 0:
+                    continue
+                # mouth hinge: on the tip->dst line, shared sheet
+                # edge ending at a tip vertex, FRONT over BACK,
+                # adjacent in the local stack over the landing
+                d = (dst[0] - tip[0], dst[1] - tip[1])
+                n = math.hypot(*d)
+
+                def on_line(pt):
+                    return abs((pt[0] - tip[0]) * d[1]
+                               - (pt[1] - tip[1]) * d[0]) / n < 1e-6
+
+                if not (on_line(p[0]) and on_line(p[1])):
+                    continue
+                edge = (seg[1][0] - seg[0][0],
+                        seg[1][1] - seg[0][1])
+                edge_len = math.hypot(*edge)
+                if not edge_len or not any(
+                        abs((t[0] - seg[0][0]) * edge[1]
+                            - (t[1] - seg[0][1]) * edge[0])
+                        / edge_len < 1e-6 for t in tip_orig):
+                    continue
+                overlap = _intersection(fi.folded, fj.folded)
+                if not overlap:
+                    continue
+                overlap = _intersection(overlap, landing)
+                if not overlap or _poly_area(overlap) <= 1e-7:
+                    continue
+                above = None
+                for x, y, reg in rels:
+                    if {x, y} == {ai, bi} and _intersection(reg, overlap):
+                        above = x
+                if above is None:
+                    continue
+                below = bi if above == ai else ai
+                if not (staying[above][1].side == "FRONT"
+                        and staying[below][1].side == "BACK"):
+                    continue
+                # adjacent somewhere over the landing triangle:
+                # subdivide the overlap by every other staying
+                # piece and test cell centroids
+                cells = [overlap]
+                for k, (_anc, fk) in enumerate(staying):
+                    if k in (ai, bi):
+                        continue
+                    split = []
+                    for cell in cells:
+                        inside = _intersection(cell, fk.folded)
+                        if not inside:
+                            split.append(cell)
+                            continue
+                        outside = _subtract_convex(cell, fk.folded)
+                        if not outside:
+                            split.append(cell)
+                            continue
+                        split.append(inside)
+                        split.extend(outside)
+                    cells = split
+                    if len(cells) > 4096:
+                        break
+                adjacent = False
+                for cell in cells:
+                    if _poly_area(cell) <= 1e-9:
+                        continue
+                    cen = _centroid(cell)
+                    stack = self.stack_at(cen)
+                    covering = [k for k, (anc, fk) in enumerate(staying)
+                                if _point_in_poly(cen, fk.folded)]
+                    covering.sort(
+                        key=lambda k: stack.index(staying[k][0])
+                        if staying[k][0] in stack else len(stack))
+                    if ai in covering and bi in covering and \
+                            abs(covering.index(ai)
+                                - covering.index(bi)) == 1:
+                        adjacent = True
+                        break
+                if adjacent:
+                    seed(above, 1)
+                    seed(below, 0)
+        # exterior seeds over the landing triangle
+        for ai, (_anc, fi) in enumerate(staying):
+            inside = _intersection(fi.folded, landing)
+            if not inside or _poly_area(inside) <= 1e-7:
+                continue
+            for value, others in (
+                    (1, [(x, reg) for x, y, reg in rels if y == ai]),
+                    (0, [(y, reg) for x, y, reg in rels if x == ai])):
+                pieces = [inside]
+                for _other, reg in others:
+                    pieces = [q for piece in pieces
+                              for q in _subtract_convex(piece, reg)]
+                if sum(_poly_area(q) for q in pieces) > 1e-6:
+                    seed(ai, value)
+        for idx, values in seeds.items():
+            if len(values) > 1:
+                raise ValueError(
+                    "sink_closed: staying piece of face "
+                    f"{staying[idx][0]} is both topmost and "
+                    "bottommost over the landing triangle; the "
+                    "sunk bundle would be exposed on one side, "
+                    "so there are no two walls to sink between")
+        # exact uniqueness by implication reachability
+        adjacency = {}
+        for a, b in implications:
+            adjacency.setdefault(a, set()).add(b)
+        reach = {}
+        for i in range(len(staying)):
+            for v in (0, 1):
+                seen, stack = set(), [(i, v)]
+                while stack:
+                    cur = stack.pop()
+                    if cur in seen:
+                        continue
+                    seen.add(cur)
+                    stack.extend(adjacency.get(cur, set()) - seen)
+                reach[(i, v)] = seen
+        assignment = {}
+        for i in range(len(staying)):
+            possible = []
+            for v in (0, 1):
+                forced = reach[(i, v)]
+                if any((j, 0) in forced and (j, 1) in forced
+                       for j in range(len(staying))):
+                    continue
+                if any((j, 1 - sv) in forced
+                       for j, values in seeds.items()
+                       for sv in values):
+                    continue
+                possible.append(v)
+            if len(possible) != 1:
+                raise ValueError(
+                    "sink_closed: pocket walls cannot be identified "
+                    f"uniquely from layer relations and hinges "
+                    f"(staying piece of face {staying[i][0]} could "
+                    f"be {'either wall' if possible else 'neither wall'}); "
+                    "refusing to guess the wall split")
+            assignment[i] = possible[0]
+        back = [i for i, v in assignment.items() if v == 0]
+        front = [i for i, v in assignment.items() if v == 1]
+        if not back or not front:
+            raise ValueError(
+                "sink_closed: staying pieces form only one wall; "
+                "there is no pocket to sink into")
+        for label, group in (("back", back), ("front", front)):
+            covered = _union_area(
+                [_intersection(staying[i][1].folded, landing)
+                 for i in group
+                 if _intersection(staying[i][1].folded, landing)])
+            if abs(covered - _poly_area(landing)) > 1e-6:
+                raise ValueError(
+                    f"sink_closed: {label} wall does not cover the "
+                    "landing triangle; the sunk tip would not be "
+                    "hidden between the walls")
+        return back, front
+
     def sink_closed(self, tip, dst):
         """Closed sink: push a closed point inside the model without
         opening the layers, so they stay overlapped and locked.
@@ -2599,14 +3122,24 @@ class FaceState:
         Face-graph rewrite, with the conditions that make it
         *closed* checked instead of trusted:
 
-        - tip is a closed point: every face at tip contains ONE
-          original-sheet vertex, interior to the sheet (preliminary
-          base: the centre), and the face angles at tip sum to
-          360 degrees, i.e. the faces form a closed pocket around
-          it with no gap.  An open point (several sheet corners
-          meeting, e.g. the square base's open corner) or a sheet
-          corner is rejected: sinking those is an inside reverse /
-          open sink, not a closed sink.
+        - tip is a closed point: every original-sheet vertex
+          landing at tip is interior to the sheet (preliminary
+          base: the centre; a face subdivision may have replaced
+          part of the point by another interior vertex, and that
+          split point is still closed), the face angles at tip
+          sum to 360 degrees, and the tip faces are connected by
+          hinges locally around the cap/landing region.  The
+          angle sum alone is not enough: two separate pockets
+          coincident at one place also sum to 360 degrees but
+          would separate when pushed, so local hinge connection
+          is required.  (Radiating hinges alone can never connect
+          two original vertices -- a shared radiating edge has
+          the same sheet endpoint in both faces -- so a split
+          point connects through bent hinges and the wall faces
+          around the cap.)  An open point (sheet corners meeting,
+          e.g. the square base's open corner) or a sheet corner
+          is rejected: sinking those is an inside reverse / open
+          sink, not a closed sink.
         - dst is an existing vertex on the paper.  The sink crease
           is the perpendicular bisector of tip->dst; its endpoints
           A, B (extreme intersections with the edges incident to
@@ -2621,17 +3154,20 @@ class FaceState:
           exactly the footprint before minus the cap triangle
           tip-A-B: the sunk tip disappears inside and the rest of
           the outline neither spreads nor grows.
-        - Layer order is the locked one: the staying pieces split
-          into back and front walls of equal area (the two walls
-          of the closed pocket), and the sunk pieces go between
+        - Layer order is the locked one: the staying pieces are
+          identified as back and front walls from the layer
+          relations and hinge connections (see _sink_walls; the
+          walls need not have equal area -- back-wall material
+          folded over the front exterior before sinking makes
+          the front wall larger), and the sunk pieces go between
           them as one bundle in their original stack order --
           overlapped exactly as before, front sunk piece just
           under the front wall, back sunk piece just over the
           back wall.  (Open sink spreads the layers so they do
           not overlap; that interleaving is a different state and
-          is not produced here.)  If the staying stack has no
-          equal-area wall split, the pocket walls cannot be
-          identified and the sink is rejected.
+          is not produced here.)  If the relations and hinges do
+          not identify the walls uniquely, the sink is rejected
+          rather than guessed.
         - Area, rigidity and hinge coincidence/bending are
           checked (_check_state); the sunk tip must end hidden,
           covered by both walls, and no longer a vertex of the
@@ -2639,8 +3175,8 @@ class FaceState:
           front the sunk cap folds back under the crease).
 
         Returns (new_state, info) with the crease endpoints, its
-        midpoint (where the push arrow head belongs) and the
-        hidden dst.  Anything else raises instead of sinking a
+        midpoint (where the push arrow head belongs), the hidden
+        dst, the wall areas and the original vertices at the tip.  Anything else raises instead of sinking a
         point that is not closed, along a crease that does not
         connect, or into a shape with a different outline."""
         tip, dst = (tuple(map(float, p)) for p in (tip, dst))
@@ -2649,20 +3185,17 @@ class FaceState:
         groups = self.point_groups(tip)
         if not groups:
             raise ValueError(f"sink_closed: no point at {tip}")
-        if len(groups) != 1:
-            raise ValueError(
-                "sink_closed: tip is not a closed point "
-                f"({len(groups)} distinct sheet vertices meet there; "
-                "an open point sinks open / inside-reverses, it does "
-                "not closed-sink)")
-        (orig_tip,) = list(groups)
-        if not (1e-9 < orig_tip[0] < self.width - 1e-9
-                and 1e-9 < orig_tip[1] < self.height - 1e-9):
-            raise ValueError(
-                "sink_closed: tip is not a closed point (its sheet "
-                f"vertex {orig_tip} is on the sheet boundary, not "
-                "the interior vertex of a closed pocket)")
-        sunk_sel = sorted(groups[orig_tip])
+        for orig_tip in groups:
+            if not (1e-9 < orig_tip[0] < self.width - 1e-9
+                    and 1e-9 < orig_tip[1] < self.height - 1e-9):
+                raise ValueError(
+                    "sink_closed: tip is not a closed point (sheet "
+                    f"vertex {orig_tip} landing there is on the "
+                    "sheet boundary, not an interior vertex of a "
+                    "closed pocket; an open point sinks open / "
+                    "inside-reverses, it does not closed-sink)")
+        sunk_sel = sorted({i for faces_at in groups.values()
+                           for i in faces_at})
         if len(sunk_sel) < 4:
             raise ValueError(
                 "sink_closed: tip is not a closed point "
@@ -2735,6 +3268,84 @@ class FaceState:
                 raise ValueError(
                     "sink_closed: sink crease endpoint coincides "
                     "with tip or dst")
+        # local hinge connection: tip faces must be connected by
+        # hinges around the cap/landing region (through wall
+        # faces there).  Two coincident but separate pockets sum
+        # to 360 degrees at tip yet would separate when pushed.
+        cap_tri = [tip, A, B]
+        landing_tri = [A, B, dst]
+
+        def touches_region(face):
+            for tri in (cap_tri, landing_tri):
+                inter = _intersection(face.folded, tri)
+                if inter and _poly_area(inter) > 1e-9:
+                    return True
+                if any(_point_in_poly(v, tri) for v in face.folded):
+                    return True
+                if any(_point_in_poly(v, face.folded) for v in tri):
+                    return True
+            return False
+
+        def segment_touches_region(p, q):
+            for tri in (cap_tri, landing_tri):
+                if _point_in_poly(p, tri) or _point_in_poly(q, tri):
+                    return True
+                for i in range(3):
+                    r, t = tri[i], tri[(i + 1) % 3]
+                    d1 = (q[0] - p[0], q[1] - p[1])
+                    d2 = (t[0] - r[0], t[1] - r[1])
+                    den = d1[0] * d2[1] - d1[1] * d2[0]
+                    if abs(den) < 1e-12:
+                        continue
+                    u = ((r[0] - p[0]) * d2[1]
+                         - (r[1] - p[1]) * d2[0]) / den
+                    v = ((r[0] - p[0]) * d1[1]
+                         - (r[1] - p[1]) * d1[0]) / den
+                    if 0.0 <= u <= 1.0 and 0.0 <= v <= 1.0:
+                        return True
+            return False
+
+        local = [i for i, f in enumerate(self.faces)
+                 if i in sunk_sel or touches_region(f)]
+        adjacency = {i: set() for i in local}
+        for x in range(len(local)):
+            for y in range(x + 1, len(local)):
+                i, j = local[x], local[y]
+                seg = shared_edge(self.faces[i], self.faces[j])
+                if not seg:
+                    continue
+                p = [apply(self.faces[i].mat, seg[0]),
+                     apply(self.faces[i].mat, seg[1])]
+                q = [apply(self.faces[j].mat, seg[0]),
+                     apply(self.faces[j].mat, seg[1])]
+                gap = min(max(math.dist(p[0], q[0]),
+                              math.dist(p[1], q[1])),
+                          max(math.dist(p[0], q[1]),
+                              math.dist(p[1], q[0])))
+                bent = (min(math.dist(p[0], q[0]),
+                            math.dist(p[0], q[1]),
+                            math.dist(p[1], q[0]),
+                            math.dist(p[1], q[1])) < 1e-6
+                        and abs(math.dist(*p) - math.dist(*q)) < 1e-6)
+                if gap > 1e-6 and not bent:
+                    continue
+                if segment_touches_region(p[0], p[1]) or \
+                        segment_touches_region(q[0], q[1]):
+                    adjacency[i].add(j)
+                    adjacency[j].add(i)
+        reached, stack = set(), [sunk_sel[0]]
+        while stack:
+            cur = stack.pop()
+            if cur in reached:
+                continue
+            reached.add(cur)
+            stack.extend(adjacency.get(cur, set()) - reached)
+        if not set(sunk_sel) <= reached:
+            raise ValueError(
+                "sink_closed: tip is not a closed point (the faces "
+                "there are not connected by hinges around the cap; "
+                "coincident separate pockets would separate when "
+                "pushed)")
         # cap edges tip-A / tip-B must lie on the outline: a point
         # just outside the cap across each edge is off the paper
         cap_cen = ((tip[0] + A[0] + B[0]) / 3,
@@ -2762,7 +3373,7 @@ class FaceState:
                             "sink_closed: a body face crosses the "
                             "sink crease to the tip side; sinking "
                             "would cut the body / change the outline")
-                staying.append(face)
+                staying.append((i, face))
                 continue
             inv = invert(face.mat)
             la, lb = apply(inv, ca), apply(inv, cb)
@@ -2775,10 +3386,11 @@ class FaceState:
                 cen = (sum(p[0] for p in nf.folded) / len(part),
                        sum(p[1] for p in nf.folded) / len(part))
                 if (side_of(cen, ca, cb) > 0) == tip_positive:
-                    sunk.append(Face(part, compose(refl, face.mat)))
+                    sunk.append((i, nf.folded,
+                                 Face(part, compose(refl, face.mat))))
                     moved_here = True
                 else:
-                    staying.append(nf)
+                    staying.append((i, nf))
             if not moved_here:
                 raise ValueError(
                     "sink_closed: a face at the tip has no cap piece "
@@ -2787,23 +3399,14 @@ class FaceState:
             raise ValueError("sink_closed: nothing sinks or nothing "
                              "stays to form the pocket walls")
         # locked layer order: sunk bundle, original order, between
-        # equal-area back and front walls
-        stay_area = sum(area(f.folded) for f in staying)
-        split_at, acc = None, 0.0
-        for k, f in enumerate(staying):
-            acc += area(f.folded)
-            if abs(acc - stay_area / 2) < 1e-6:
-                split_at = k + 1
-                break
-            if acc > stay_area / 2 + 1e-6:
-                break
-        if split_at is None or split_at >= len(staying):
-            raise ValueError(
-                "sink_closed: staying layers do not split into "
-                "equal-area front/back pocket walls; the closed "
-                "pocket walls cannot be identified")
-        back_wall, front_wall = staying[:split_at], staying[split_at:]
-        faces = back_wall + sunk + front_wall
+        # the back and front walls identified from layer relations
+        # and hinges (walls need not have equal area)
+        back_idx, front_idx = self._sink_walls(
+            staying, [(anc, cap) for anc, cap, _f in sunk],
+            tip, dst, A, B, list(groups))
+        back_wall = [staying[i][1] for i in back_idx]
+        front_wall = [staying[i][1] for i in front_idx]
+        faces = back_wall + [f for _anc, _cap, f in sunk] + front_wall
         _check_state(faces, math.sqrt(self.area), "sink_closed")
         # outline: footprint shrinks by exactly the cap, nothing
         # lands outside the old outline, no old vertex but tip is
@@ -2848,7 +3451,12 @@ class FaceState:
         creases = self._creases_with(set(sunk_sel), A, B, "VALLEY")
         info = {"crease_a": A, "crease_b": B,
                 "crease_mid": ((A[0] + B[0]) / 2, (A[1] + B[1]) / 2),
-                "hidden_dst": dst}
+                "hidden_dst": dst,
+                "back_wall_area": sum(area(f.folded)
+                                      for f in back_wall),
+                "front_wall_area": sum(area(f.folded)
+                                       for f in front_wall),
+                "tip_orig_vertices": sorted(groups)}
         return self._spawn(faces, creases=creases), info
 
     def turn_over(self, rotate_deg=0.0):
