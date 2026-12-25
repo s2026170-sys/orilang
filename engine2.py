@@ -212,19 +212,44 @@ def narrow_lower_geometry(left, right, bottom, axis):
 
 
 class FaceState:
-    def __init__(self, faces: list[Face], size: float = 100.0):
+    def __init__(self, faces: list[Face], size: float = 100.0,
+                 width=None, height=None):
         self.faces = faces  # bottom -> top
         self.size = size
+        self.width = size if width is None else width
+        self.height = size if height is None else height
+    @property
+    def area(self):
+        return self.width * self.height
+    def _spawn(self, faces):
+        return FaceState(faces, self.size, self.width, self.height)
     @classmethod
     def paper(cls, size=100.0):
         s = size
         return cls([Face([(0,0),(s,0),(s,s),(0,s)])], size)
+    @classmethod
+    def paper_rect(cls, width, height):
+        """Rectangular sheet (boat starts from a rectangle, not a
+        square -- on a square the strip below the triangle has
+        height zero and the hat cannot form)."""
+        if width <= 0 or height <= 0:
+            raise ValueError("paper_rect: width/height must be positive")
+        return cls([Face([(0,0),(width,0),(width,height),(0,height)])],
+                   max(width, height), width, height)
 
-    def _select(self, layers: str) -> set[int]:
+    def _select(self, layers) -> set[int]:
         n = len(self.faces)
+        if isinstance(layers, tuple):
+            return self._select_layers(layers)
         if layers == "ALL": return set(range(n))
-        if layers.startswith("TOP"): return set(range(max(0,n-int(layers[3:] or 1)), n))
-        if layers.startswith("BOTTOM"): return set(range(min(n,int(layers[6:] or 1))))
+        if layers.startswith("TOP"):
+            k = int(layers[3:] or 1)
+            if k > n: raise ValueError(f"TOP{k}: only {n} faces in the stack")
+            return set(range(n-k, n))
+        if layers.startswith("BOTTOM"):
+            k = int(layers[6:] or 1)
+            if k > n: raise ValueError(f"BOTTOM{k}: only {n} faces in the stack")
+            return set(range(k))
         if layers.startswith("AT"):
             px, py = (float(v) for v in layers[3:-1].split(","))
             def contains(poly):
@@ -256,7 +281,49 @@ class FaceState:
                 inside = not inside
         return inside
 
-    def _select_layers(self, layers: str) -> set[int]:
+    # --- face-relative addressing -------------------------------------
+    # Selectors are values, not magic strings: front_at(pt, n) is the
+    # front bundle at a folded point, orig_region(poly) is a physical
+    # region of the sheet (face identity: the pieces of that region,
+    # however often split since), face_at(pt) captures the region of
+    # the face currently on top at pt so later steps can name THAT
+    # piece of paper even after it moves or is split.  String specs
+    # ("AT(x,y):TOP2", "ORIG_RECT(...)") remain as legacy syntax.
+    def vertices(self):
+        seen = {}
+        for f in self.faces:
+            for v in f.folded:
+                seen[(round(v[0], 6), round(v[1], 6))] = v
+        return list(seen.values())
+
+    def vertex_near(self, pt, tol=2.0):
+        """Snap pt to the nearest folded vertex; error if none is
+        within tol (a crease endpoint must be a real vertex, not a
+        free absolute coordinate that drifts off the paper)."""
+        vs = self.vertices()
+        if not vs: raise ValueError("vertex: no paper yet")
+        v = min(vs, key=lambda v: math.dist(v, pt))
+        if math.dist(v, pt) > tol:
+            raise ValueError(f"vertex: no vertex within {tol} of {pt} "
+                             f"(nearest {v})")
+        return v
+
+    def tip(self, dx, dy):
+        """Extreme folded vertex in direction (dx, dy): the model's
+        point in that direction, named relative to the current
+        shape instead of by absolute coordinates."""
+        if dx == dy == 0: raise ValueError("tip: zero direction")
+        return max(self.vertices(),
+                   key=lambda v: (v[0]*dx + v[1]*dy, v[0]*dy - v[1]*dx))
+
+    def face_region_at(self, pt, which="TOP"):
+        cand = [i for i, f in enumerate(self.faces)
+                if self._contains(f.folded, pt)]
+        if not cand: raise ValueError(f"face_at: no face at {pt}")
+        i = max(cand) if which == "TOP" else min(cand)
+        return ("SEL", "ORIG_REGION", [list(p) for p in self.faces[i].orig])
+
+    def _select_layers(self, layers) -> set[int]:
         """Layer selection for fold_selected.
 
         - "ALL", "TOPn", "BOTTOMn": stack position over all faces.
@@ -273,6 +340,34 @@ class FaceState:
           was split -- including small pieces that no longer
           contain any single chosen point.
         """
+        if isinstance(layers, tuple):
+            if len(layers) != 3 or layers[0] != "SEL":
+                raise ValueError(f"bad selector {layers!r}")
+            kind, data = layers[1], layers[2]
+            if kind == "ALL": return set(range(len(self.faces)))
+            if kind in ("FRONT_AT", "BACK_AT"):
+                pt, n = tuple(data[0]), int(data[1])
+                cand = [i for i, f in enumerate(self.faces)
+                        if self._contains(f.folded, pt)]
+                if not cand: raise ValueError(f"no layer at {pt}")
+                if n > len(cand):
+                    raise ValueError(f"only {len(cand)} layers at {pt}, asked {n}")
+                return set(cand[-n:]) if kind == "FRONT_AT" else set(cand[:n])
+            if kind == "ORIG_REGION":
+                poly = [tuple(p) for p in data]
+                sel = set()
+                for i, f in enumerate(self.faces):
+                    cx = sum(p[0] for p in f.orig) / len(f.orig)
+                    cy = sum(p[1] for p in f.orig) / len(f.orig)
+                    if self._contains(poly, (cx, cy)):
+                        sel.add(i)
+                if not sel:
+                    raise ValueError("orig_region: no face in that sheet region")
+                return sel
+            if kind == "ORIG_RECT":
+                x1, y1, x2, y2 = data
+                return self._select_layers(f"ORIG_RECT({x1},{y1},{x2},{y2})")
+            raise ValueError(f"bad selector kind {kind!r}")
         if layers == "ALL" or layers.startswith(("TOP", "BOTTOM")):
             return self._select(layers)
         if layers.startswith("AT(") and "):" in layers:
@@ -419,9 +514,9 @@ class FaceState:
         else:
             raise ValueError(f"fold_selected: bad place {place!r}")
         total = sum(area(f.folded) for f in faces)
-        if abs(total - self.size * self.size) > 1e-6:
+        if abs(total - self.area) > 1e-6:
             raise ValueError(f"fold_selected: face area {total} != sheet area")
-        return FaceState(faces, self.size)
+        return self._spawn(faces)
 
     def tuck_into_pocket(self, a, b, src, dst, layers, pocket):
         """Tuck a point into a pocket: fold the selected layers across
@@ -577,7 +672,7 @@ class FaceState:
             for keep_pos in (True, False):
                 part = clip(face.orig, la, lb, keep_pos)
                 if part: out.append(Face(part, face.mat))
-        return FaceState(out, self.size)
+        return self._spawn(out)
 
     def fold_line(self, a, b, move_positive, kind="VALLEY", layers="ALL", place="AUTO", allow_bend=False):
         sel = self._select(layers)
@@ -627,7 +722,7 @@ class FaceState:
         elif place == "INSIDE": faces = stay[:-1] + moved[::-1] + stay[-1:] if stay else moved
         elif kind == "VALLEY": faces = stay + moved[::-1]
         else: faces = moved + stay
-        return FaceState(faces, self.size)
+        return self._spawn(faces)
 
     def squash_pocket(self, apex, corner, inside):
         """Open a pocket flap and squash it flat: the top layer of the flap
@@ -641,7 +736,7 @@ class FaceState:
         faces = list(self.faces)
         f = faces.pop(i)
         faces.append(Face(f.orig, compose(refl, f.mat)))
-        return FaceState(faces, self.size)
+        return self._spawn(faces)
 
     def collapse_pocket(self, apex, corner, base):
         """Open the top pocket flap of a folded triangle and squash it flat.
@@ -686,11 +781,11 @@ class FaceState:
         for p, q in [(apex, mid), (mid, base), (base, far), (far, apex)]:
             if abs(math.dist(p, q) - L / math.sqrt(2)) > 1e-6:
                 raise ValueError("collapse_pocket: derived target is not a square")
-        stay, flap = _top_group(self.faces, self.size * self.size / 2,
+        stay, flap = _top_group(self.faces, self.area / 2,
                                 "collapse_pocket")
         if not stay:
             raise ValueError("collapse_pocket: need a pocket flap over a staying flap")
-        lower, upper = _top_group(flap, self.size * self.size / 4,
+        lower, upper = _top_group(flap, self.area / 4,
                                   "collapse_pocket")
         # lower is the bottom half of the flap, upper the top half
         walls = [(lower, mid), (upper, far)]
@@ -711,8 +806,8 @@ class FaceState:
                 if pc:
                     base_pieces.append(pc)
         faces = list(stay) + base_pieces + corner_pieces
-        _check_state(faces, self.size, "collapse_pocket")
-        return FaceState(faces, self.size)
+        _check_state(faces, math.sqrt(self.area), "collapse_pocket")
+        return self._spawn(faces)
 
     def petal_fold(self, closed, open_pt, left, right):
         """Petal fold of the front flap of a square base (bird base half).
@@ -759,7 +854,7 @@ class FaceState:
              O[1] + (C[1] - O[1]) / math.sqrt(2))
         T = (O[0] + (C[0] - O[0]) * math.sqrt(2),
              O[1] + (C[1] - O[1]) * math.sqrt(2))
-        quarter = self.size * self.size / 4
+        quarter = self.area / 4
         rest, outer = _top_group(self.faces, quarter, "petal_fold")
         stay, inner = _top_group(rest, quarter, "petal_fold")
         if not stay:
@@ -804,8 +899,8 @@ class FaceState:
             raise ValueError("petal_fold: inner wall does not split as expected")
         faces = (list(stay) + inner_rest + outer_by_region[3] + inner_moved
                  + outer_by_region[2] + outer_by_region[0] + outer_by_region[1])
-        _check_state(faces, self.size, "petal_fold")
-        return FaceState(faces, self.size)
+        _check_state(faces, math.sqrt(self.area), "petal_fold")
+        return self._spawn(faces)
 
     def squash_to(self, src_tri, dst_tri):
         """DEPRECATED: map top layer triangle src_tri onto dst_tri.
@@ -839,7 +934,7 @@ class FaceState:
                 "(affine map would stretch paper); use collapse_pocket")
         faces = list(self.faces); face = faces.pop(i)
         faces.append(Face(face.orig, compose((a,b,c,d,e,f), face.mat)))
-        return FaceState(faces, self.size)
+        return self._spawn(faces)
 
     def fold_p2p(self, src, dst, kind="VALLEY", layers="ALL", place="AUTO", allow_bend=False):
         mid = ((src[0]+dst[0])/2, (src[1]+dst[1])/2)
@@ -882,7 +977,7 @@ class FaceState:
             raise ValueError("reverse_point: nothing moved")
         # tuck inside: middle of the stack
         k = len(stay)//2
-        return FaceState(stay[:k] + moved[::-1] + stay[k:], self.size)
+        return self._spawn(stay[:k] + moved[::-1] + stay[k:])
 
     def narrow_lower_point(self, left, right, bottom, axis, which="TOP_HALF"):
         """Fold the lower edges of a bird base to the centre line
@@ -963,7 +1058,7 @@ class FaceState:
             raise ValueError("narrow_lower: nothing moved")
         faces = stay + moved[::-1]
         total = sum(area(f.folded) for f in faces)
-        if abs(total - self.size * self.size) > 1e-6:
+        if abs(total - self.area) > 1e-6:
             raise ValueError(f"narrow_lower: face area {total} != sheet area")
         for i in range(len(faces)):
             for j in range(i + 1, len(faces)):
@@ -983,7 +1078,7 @@ class FaceState:
                     raise ValueError(
                         f"narrow_lower: hinge between faces {i} and {j} "
                         f"would tear (shared edge lands {dist:.3f} apart)")
-        return FaceState(faces, self.size)
+        return self._spawn(faces)
 
     def point_groups(self, src):
         """Faces forming each distinct point whose tip is at src,
@@ -1036,7 +1131,7 @@ class FaceState:
         return ((mid[0] + lo * u[0], mid[1] + lo * u[1]),
                 (mid[0] + hi * u[0], mid[1] + hi * u[1]))
 
-    def reverse_points(self, src, dsts):
+    def reverse_points(self, src, dsts, place="INSIDE"):
         """Inside-reverse the split points sharing the tip at src
         (crane neck and tail, reference step 13).
 
@@ -1111,10 +1206,21 @@ class FaceState:
                     stump.append(nf)
         if not moved:
             raise ValueError("reverse_points: nothing moved")
-        k = len(body)//2
-        faces = stump + body[:k] + moved[::-1] + body[k:]
+        if place == "INSIDE":
+            k = len(body)//2
+            faces = stump + body[:k] + moved[::-1] + body[k:]
+        elif place == "OUTSIDE":
+            # Outside reverse: the point wraps around the outside of
+            # the stack and lands on top of it (front), stump stays
+            # behind the body.  Same crease/reflection, opposite
+            # layer semantics -- the two must not be conflated.
+            faces = stump + body + moved[::-1]
+        elif place == "OUTSIDE_BACK":
+            faces = moved + stump + body
+        else:
+            raise ValueError(f"reverse_points: bad place {place!r}")
         total = sum(area(f.folded) for f in faces)
-        if abs(total - self.size * self.size) > 1e-6:
+        if abs(total - self.area) > 1e-6:
             raise ValueError(f"reverse_points: face area {total} != sheet area")
         for i in range(len(faces)):
             for j in range(i + 1, len(faces)):
@@ -1132,22 +1238,22 @@ class FaceState:
                     raise ValueError(
                         f"reverse_points: hinge between faces {i} and {j} "
                         f"would tear (shared edge lands {dist:.3f} apart)")
-        return FaceState(faces, self.size)
+        return self._spawn(faces)
 
     def turn_over(self, rotate_deg=0.0):
         """Flip the model over, optionally rotating it in the plane to
         the working orientation for the next step (one diagram panel)."""
-        s = self.size
-        flip: Mat = (-1,0,0,1,s,0)
-        state = FaceState([Face(f.orig, compose(flip, f.mat))
-                           for f in reversed(self.faces)], s)
+        flip: Mat = (-1,0,0,1,self.width,0)
+        state = self._spawn([Face(f.orig, compose(flip, f.mat))
+                             for f in reversed(self.faces)])
         return state.rotate(rotate_deg) if rotate_deg else state
 
     def rotate(self, deg):
-        c = self.size/2; r = math.radians(deg)
+        cx, cy = self.width/2, self.height/2; r = math.radians(deg)
         m: Mat = (math.cos(r),-math.sin(r),math.sin(r),math.cos(r),
-                  c-c*math.cos(r)+c*math.sin(r), c-c*math.sin(r)-c*math.cos(r))
-        return FaceState([Face(f.orig, compose(m, f.mat)) for f in self.faces], self.size)
+                  cx-cx*math.cos(r)+cy*math.sin(r),
+                  cy-cx*math.sin(r)-cy*math.cos(r))
+        return self._spawn([Face(f.orig, compose(m, f.mat)) for f in self.faces])
 
     def to_layers(self) -> OrigamiState:
         return OrigamiState([Layer(f.folded, f.side) for f in self.faces], self.size)

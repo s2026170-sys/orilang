@@ -281,19 +281,19 @@ print("renderer OK: layer lines, valley dashed, mountain dash-dot, "
 # --- deliberately wrong fixtures must be rejected ---
 # folding ALL layers for the band (back point included) is a
 # different, wrong model: its outline/footprint must not match
-WRONG_BAND = SRC.replace('"AT(10, 10):TOP1"', '"ALL"')
+WRONG_BAND = SRC.replace('front_at((10, 10), 1)', '"ALL"')
 assert validate_source(WRONG_BAND, outlines=OUTLINES), \
     "all-layers band was accepted"
 # tuck_into_pocket refuses nonsense instead of tucking into air:
 # pocket = the moving region itself, dst not where the crease
 # reflection puts the tip, and a pocket the path never enters
 for wrong, why in [
-        (SRC.replace('"AT(31.25,31.25):TOP3"',
-                     '"ORIG_RECT(50, 0, 100, 50)"'), "pocket is moving part"),
+        (SRC.replace('front_at((31.25, 31.25), 3)',
+                     'orig_rect(50, 0, 100, 50)'), "pocket is moving part"),
         (SRC.replace("tuck_into_pocket((0, 0), (50, 50)",
                      "tuck_into_pocket((0, 0), (40, 40)"), "dst not reflection"),
-        (SRC.replace('"AT(31.25,31.25):TOP3"',
-                     '"AT(20,60):TOP1"'), "path misses pocket")]:
+        (SRC.replace('front_at((31.25, 31.25), 3)',
+                     'front_at((20, 60), 1)'), "path misses pocket")]:
     try:
         run_source(wrong)
         raise AssertionError(f"tuck_into_pocket accepted: {why}")

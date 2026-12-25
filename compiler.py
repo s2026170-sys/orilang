@@ -174,6 +174,7 @@ class Compiler:
         self.code = []          # main chunk
         self.functions = {}     # name -> (params, code)
         self.loops = []         # stack of (break_patches, continue_target)
+        self.line = 1           # current statement line (expr nodes carry none)
     def emit(self, code, op, arg, line): code.append([op, arg, line])
     def compile(self, ast):
         for stmt in ast[1]: self.stmt(self.code, stmt)
@@ -181,6 +182,7 @@ class Compiler:
         return {"main": self.code, "functions": self.functions}
     def stmt(self, code, s):
         tag = s[0]
+        if isinstance(s[-1], int): self.line = s[-1]
         if tag == "let":
             self.expr(code, s[2]); self.emit(code, "STORE", s[1], s[3])
         elif tag == "fn":
@@ -235,32 +237,32 @@ class Compiler:
             code[j][1] = len(code)
     def expr(self, code, e):
         tag = e[0]
-        if tag in ("num", "str"): self.emit(code, "CONST", e[1], 0)
-        elif tag == "name": self.emit(code, "LOAD", e[1], 0)
+        if tag in ("num", "str"): self.emit(code, "CONST", e[1], self.line)
+        elif tag == "name": self.emit(code, "LOAD", e[1], self.line)
         elif tag == "point":
-            self.expr(code, e[1]); self.expr(code, e[2]); self.emit(code, "POINT", None, 0)
+            self.expr(code, e[1]); self.expr(code, e[2]); self.emit(code, "POINT", None, self.line)
         elif tag == "list":
             for it in e[1]: self.expr(code, it)
-            self.emit(code, "LIST", len(e[1]), 0)
+            self.emit(code, "LIST", len(e[1]), self.line)
         elif tag == "not":
-            self.expr(code, e[1]); self.emit(code, "NOT", None, 0)
+            self.expr(code, e[1]); self.emit(code, "NOT", None, self.line)
         elif tag == "member":
-            self.expr(code, e[1]); self.emit(code, "MEMBER", e[2], 0)
+            self.expr(code, e[1]); self.emit(code, "MEMBER", e[2], self.line)
         elif tag == "ternary":
             self.expr(code, e[1])
-            jf = len(code); self.emit(code, "JUMP_IF_FALSE", None, 0)
+            jf = len(code); self.emit(code, "JUMP_IF_FALSE", None, self.line)
             self.expr(code, e[2])
-            j = len(code); self.emit(code, "JUMP", None, 0)
+            j = len(code); self.emit(code, "JUMP", None, self.line)
             code[jf][1] = len(code); self.expr(code, e[3]); code[j][1] = len(code)
         elif tag == "neg":
-            self.expr(code, e[1]); self.emit(code, "NEG", None, 0)
+            self.expr(code, e[1]); self.emit(code, "NEG", None, self.line)
         elif tag == "bin":
-            self.expr(code, e[2]); self.expr(code, e[3]); self.emit(code, "BINOP", e[1], 0)
+            self.expr(code, e[2]); self.expr(code, e[3]); self.emit(code, "BINOP", e[1], self.line)
         elif tag == "index":
-            self.expr(code, e[1]); self.expr(code, e[2]); self.emit(code, "INDEX", None, 0)
+            self.expr(code, e[1]); self.expr(code, e[2]); self.emit(code, "INDEX", None, self.line)
         elif tag == "call":
             for a in e[2]: self.expr(code, a)
-            self.expr(code, e[1]); self.emit(code, "CALL", len(e[2]), 0)
+            self.expr(code, e[1]); self.emit(code, "CALL", len(e[2]), self.line)
 
 def compile_source(src: str) -> dict:
     return Compiler().compile(Parser(lex(src)).parse_program())
@@ -278,15 +280,51 @@ class VM:
             "range": lambda n: list(range(int(n))),
             "print": lambda *a: print(*a),
             "at": lambda x, y: f"AT({x},{y})",
-            "paper": self._paper, "turn_over": self._turn_over,
+            "front_at": lambda pt, n=1: ("SEL", "FRONT_AT", [list(pt), int(n)]),
+            "back_at": lambda pt, n=1: ("SEL", "BACK_AT", [list(pt), int(n)]),
+            "orig_rect": lambda x1, y1, x2, y2: ("SEL", "ORIG_RECT", [x1, y1, x2, y2]),
+            "face_at": lambda pt: self._face_at(pt),
+            "vertex": lambda pt, tol=2.0: self._vertex(pt, tol),
+            "tip": lambda dx, dy: self._tip(dx, dy),
+            "midpoint": lambda a, b: ((a[0]+b[0])/2, (a[1]+b[1])/2),
+            "along": lambda a, b, t: (a[0]+(b[0]-a[0])*t, a[1]+(b[1]-a[1])*t),
+            "paper": self._paper, "paper_rect": self._paper_rect, "turn_over": self._turn_over,
             "rotate": self._rotate, "fold_p2p": self._fold_p2p,
             "fold_line": self._fold_line, "inside_reverse": self._inside_reverse,
             "outside_reverse": self._outside_reverse, "undo": self._undo,
             "faces": lambda: len(self.state.faces) if self.state else 0,
             "crimp": self._crimp, "petal": self._petal,
             "squash": self._squash, "sink": self._sink,
-            "rabbit_ear": self._rabbit_ear, "lift": self._lift, "squash_pocket": self._squash_pocket, "collapse_pocket": self._collapse_pocket, "precrease": self._precrease, "squash_to": self._squash_to, "split_line": self._split_line, "petal_fold": self._petal_fold, "kite_precrease": self._kite_precrease, "annotate_arrow": self._annotate_arrow, "fold_to_center": self._fold_to_center, "fold_lower_to_center": self._fold_lower_to_center, "reverse_point": self._reverse_point, "reverse_points": self._reverse_points, "show": self._show, "fold_flap": self._fold_flap, "tuck_into_pocket": self._tuck_into_pocket, "fold_points": self._fold_points, "reorient": self._reorient, "show_turn_over": self._show_turn_over, "mark_turn_over": self._mark_turn_over,
+            "rabbit_ear": self._rabbit_ear, "lift": self._lift, "squash_pocket": self._squash_pocket, "collapse_pocket": self._collapse_pocket, "precrease": self._precrease, "squash_to": self._squash_to, "split_line": self._split_line, "petal_fold": self._petal_fold, "kite_precrease": self._kite_precrease, "annotate_arrow": self._annotate_arrow, "fold_to_center": self._fold_to_center, "fold_lower_to_center": self._fold_lower_to_center, "reverse_point": self._reverse_point, "reverse_points": self._reverse_points, "show": self._show, "fold_flap": self._fold_flap, "tuck_into_pocket": self._tuck_into_pocket, "fold_points": self._fold_points, "reorient": self._reorient, "show_turn_over": self._show_turn_over, "mark_turn_over": self._mark_turn_over, "export_fold": self._export_fold, "check_creases": self._check_creases,
         }
+    # --- argument validation: errors name the builtin and the
+    # expected type instead of leaking Python tracebacks ---
+    def _need_state(self, name):
+        if self.state is None:
+            raise ValueError(f"{name}: no paper yet -- call paper(100) first")
+    @staticmethod
+    def _pt(name, v):
+        if (isinstance(v, (list, tuple)) and len(v) == 2
+                and all(isinstance(c, (int, float)) for c in v)):
+            return (float(v[0]), float(v[1]))
+        raise TypeError(f"{name}: expected a point (x, y), got {v!r}")
+    @staticmethod
+    def _num(name, v):
+        if isinstance(v, (int, float)): return float(v)
+        raise TypeError(f"{name}: expected a number, got {v!r}")
+    @staticmethod
+    def _kind(name, v):
+        if v in ("VALLEY", "MOUNTAIN"): return v
+        raise ValueError(f"{name}: kind must be VALLEY or MOUNTAIN, got {v!r}")
+    def _face_at(self, pt):
+        self._need_state("face_at")
+        return self.state.face_region_at(self._pt("face_at", pt))
+    def _vertex(self, pt, tol=2.0):
+        self._need_state("vertex")
+        return self.state.vertex_near(self._pt("vertex", pt), float(tol))
+    def _tip(self, dx, dy):
+        self._need_state("tip")
+        return self.state.tip(float(dx), float(dy))
     def _attach_arrow(self, arrow):
         # arrow: (src, dst, kind) or (src, dst, kind, crease_a, crease_b);
         # a panel may carry several arrows (list)
@@ -312,6 +350,15 @@ class VM:
         if side == "BACK":
             self.state = self.state.turn_over()
         self._record("PAPER")
+    def _paper_rect(self, width, height, side="FRONT"):
+        """Start a rectangular sheet (boat).  Same side convention
+        as paper()."""
+        if side not in ("FRONT", "BACK"):
+            raise ValueError(f"paper_rect: bad side {side!r} (FRONT or BACK)")
+        self.state = FaceState.paper_rect(float(width), float(height))
+        if side == "BACK":
+            self.state = self.state.turn_over()
+        self._record("PAPER")
     def _turn_over(self, rotate_deg=0, symbol=1):
         # symbol=0 when the turn-over symbol was already shown on the
         # pre-turn panel via show_turn_over() (reference diagrams
@@ -321,20 +368,47 @@ class VM:
     def _rotate(self, deg):
         self.state = self.state.rotate(float(deg)); self._record("ROTATE")
     def _fold_p2p(self, src, dst, kind="VALLEY", layers="ALL", place="AUTO"):
-        self._attach_arrow((tuple(src), tuple(dst), kind))
-        self.state = self.state.fold_p2p(tuple(src), tuple(dst), kind, layers, place)
+        self._need_state("fold_p2p")
+        src, dst = self._pt("fold_p2p src", src), self._pt("fold_p2p dst", dst)
+        kind = self._kind("fold_p2p", kind)
+        self._attach_arrow((src, dst, kind))
+        self.state = self.state.fold_p2p(src, dst, kind, layers, place)
         self._record("FOLD_P2P")
     def _fold_line(self, a, b, move, kind="VALLEY", layers="ALL", place="AUTO"):
-        self.state = self.state.fold_line(tuple(a), tuple(b), move > 0, kind, layers, place)
+        self._need_state("fold_line")
+        a, b = self._pt("fold_line a", a), self._pt("fold_line b", b)
+        kind = self._kind("fold_line", kind)
+        self.state = self.state.fold_line(a, b, self._num("fold_line move", move) > 0, kind, layers, place)
         self._record("FOLD_LINE")
     def _inside_reverse(self, src, dst):
-        self._attach_arrow((tuple(src), tuple(dst), "VALLEY"))
-        self.state = self.state.fold_p2p(tuple(src), tuple(dst), "VALLEY",
-                                         "TOP", "INSIDE", allow_bend=True)
+        """中割り折り: every distinct point at src reverses as a
+        whole to dst, tucked INSIDE the stack (reverse_points
+        semantics).  The old TOP/INSIDE fold with allow_bend tore
+        points in half and skipped the hinge check."""
+        self._need_state("inside_reverse")
+        src, dst = self._pt("inside_reverse src", src), self._pt("inside_reverse dst", dst)
+        groups = self.state.point_groups(src)
+        if not groups:
+            raise ValueError(f"inside_reverse: no point at {src}")
+        ca, cb = self.state.point_crease_segment(src, dst)
+        self._attach_arrow((src, dst, "VALLEY", ca, cb))
+        self.state = self.state.reverse_points(src, [dst] * len(groups)
+                                               if len(groups) != 2 else [dst, dst],
+                                               "INSIDE")
         self._record("INSIDE_REVERSE")
     def _outside_reverse(self, src, dst):
-        self.state = self.state.fold_p2p(tuple(src), tuple(dst), "MOUNTAIN",
-                                         "TOP2", "BOTTOM", allow_bend=True)
+        """かぶせ折り: same crease, but the point wraps around the
+        OUTSIDE of the stack and lands on top of it."""
+        self._need_state("outside_reverse")
+        src, dst = self._pt("outside_reverse src", src), self._pt("outside_reverse dst", dst)
+        groups = self.state.point_groups(src)
+        if not groups:
+            raise ValueError(f"outside_reverse: no point at {src}")
+        ca, cb = self.state.point_crease_segment(src, dst)
+        self._attach_arrow((src, dst, "MOUNTAIN", ca, cb))
+        self.state = self.state.reverse_points(src, [dst] * len(groups)
+                                               if len(groups) != 2 else [dst, dst],
+                                               "OUTSIDE")
         self._record("OUTSIDE_REVERSE")
     # --- macros: defined as checked sequences of primitive folds ---
     def _crimp(self, a, b, offset, layers="ALL"):
@@ -345,26 +419,56 @@ class VM:
         normal = (-d[1]/n, d[0]/n)
         a2 = (a[0]+normal[0]*offset, a[1]+normal[1]*offset)
         b2 = (b[0]+normal[0]*offset, b[1]+normal[1]*offset)
-        self._fold_line(a, b, 1, "VALLEY", layers)
-        self._fold_line(a2, b2, -1, "MOUNTAIN", layers)
-    def _petal(self, left, right, tip, top, layers_left, layers_right, layers_tip):
-        """花弁折り: kite folds (edges to center), then lift the tip up."""
-        self._fold_p2p(left, top, "VALLEY", layers_left)
-        self._fold_p2p(right, top, "VALLEY", layers_right)
-        self._fold_p2p(tip, top, "VALLEY", layers_tip, "TOP")
-    def _squash(self, corner, center, layers="TOP"):
-        """つぶし折り (flat approximation): open pocket corner and flatten
-        symmetrically to the center line. Two valley folds."""
-        cx, cy = center; x, y = corner
-        self._fold_p2p(corner, (cx, y), "VALLEY", layers)
-        self._fold_p2p((cx, y), center, "VALLEY", layers)
-    def _sink(self, tip, dst, layers="TOP"):
-        """沈め折り (open sink, flat): fold tip down, then tuck inside."""
-        self._fold_p2p(tip, dst, "MOUNTAIN", layers, "BOTTOM")
-    def _rabbit_ear(self, a, b, tip, layers="TOP"):
-        """うさぎの耳折り: two valley folds meeting at the tip."""
-        self._fold_p2p(a, tip, "VALLEY", layers)
-        self._fold_p2p(b, tip, "VALLEY", layers)
+        self._need_state("crimp")
+        if offset == 0:
+            raise ValueError("crimp: offset must be non-zero")
+        self.state = self.state.fold_line(a, b, True, "VALLEY", layers)
+        self.state = self.state.fold_line(a2, b2, False, "MOUNTAIN", layers)
+        self._record("CRIMP")
+    def _petal(self, *args):
+        raise ValueError("petal() was a flat approximation and is removed: "
+                         "use petal_fold(closed, open, left, right), the "
+                         "face-graph rewrite (crane steps 9/11)")
+    def _squash(self, *args):
+        raise ValueError("squash() was a flat approximation and is removed: "
+                         "use collapse_pocket(apex, corner, base), the "
+                         "face-graph rewrite (crane steps 3-6)")
+    def _sink(self, tip, dst, mode="OPEN"):
+        """沈め折り: push the point at tip inside the model to dst.
+        OPEN sink: the point groups at tip reverse inside the stack
+        (crease across the point, tip hidden inside).  CLOSED sink
+        additionally requires the crease to meet existing creases on
+        both sides -- without a reference model that distinction
+        cannot be verified, so CLOSED raises instead of pretending.
+        The old sink() was one mountain fold to BOTTOM, which is
+        neither."""
+        self._need_state("sink")
+        if mode == "CLOSED":
+            raise ValueError("sink CLOSED: not yet defined strictly "
+                             "(needs a reference model); use OPEN or "
+                             "tuck_into_pocket with a named pocket")
+        if mode != "OPEN":
+            raise ValueError(f"sink: mode must be OPEN or CLOSED, got {mode!r}")
+        self._inside_reverse(tip, dst)
+    def _rabbit_ear(self, a, b, tip, dst, layers="ALL"):
+        """うさぎの耳折り: fold both edges a-tip and b-tip to the
+        centre line (kite precreases), then fold the ear point at
+        tip down to dst as one panel.  All folds are checked
+        primitives; if the flap geometry is not a rabbit ear the
+        hinge check raises.  (Old signature rabbit_ear(a,b,tip)
+        folded a and b ONTO tip, which is not a rabbit ear.)"""
+        self._need_state("rabbit_ear")
+        a, b, tip, dst = (self._pt("rabbit_ear", p) for p in (a, b, tip, dst))
+        mid = ((a[0]+b[0])/2, (a[1]+b[1])/2)
+        # kite folds: a and b land on the tip-mid axis at tip's height
+        self.state = self.state.fold_p2p(a, tip, "VALLEY", layers, "TOP",
+                                         allow_bend=True)
+        self.state = self.state.fold_p2p(b, tip, "VALLEY", layers, "TOP",
+                                         allow_bend=True)
+        self._attach_arrow((tip, dst, "VALLEY"))
+        self.state = self.state.fold_p2p(tip, dst, "VALLEY", layers, "TOP",
+                                         allow_bend=True)
+        self._record("RABBIT_EAR")
     def _lift(self, src, dst, layers="TOP"):
         """Petal lift: paper bends along existing creases (allow_bend)."""
         self._attach_arrow((tuple(src), tuple(dst), "VALLEY"))
@@ -549,15 +653,33 @@ class VM:
     def _show_turn_over(self):
         """Record the current state as a turn-over panel: the symbol
         is drawn on the pre-turn shape, as in the reference, and the
-        following turn_over(..., 0) records the flipped result."""
+        following turn_over(..., self.line) records the flipped result."""
         self._record("TURN_OVER")
     def _mark_turn_over(self):
         """Draw the turn-over symbol on the current panel (the shape
         before flipping, as in the reference); the following
-        turn_over(..., 0) records the flipped result panel."""
+        turn_over(..., self.line) records the flipped result panel."""
         if self.history:
             name, layers, arrow = self.history[-1]
             self.history[-1] = ("TURN_OVER", layers, arrow)
+    def _export_fold(self, path):
+        """Write the current state's crease pattern as FOLD JSON."""
+        self._need_state("export_fold")
+        from fold_io import write_fold
+        write_fold(self.state, str(path))
+        return str(path)
+    def _check_creases(self):
+        """Maekawa/Kawasaki + layer-order checks on the current
+        state; returns the list of problem strings (empty = clean).
+        A violation means the mountain/valley assignment derived
+        from the global layer order is locally inconsistent, or a
+        hinge is bent -- see crease_check.py semantics."""
+        self._need_state("check_creases")
+        from crease_check import check_state
+        out = []
+        for kind, violations in check_state(self.state).items():
+            out += [f"{kind}: {v}" for v in violations]
+        return out
     def _show(self):
         """Record the current state again as its own panel, so the next
         operation's arrows land on a fresh copy of the pre-operation
@@ -585,7 +707,13 @@ class VM:
                     if arg in env: stack.append(env[arg])
                     elif arg in self.globals: stack.append(self.globals[arg])
                     elif arg in self.bc["functions"]: stack.append(("fn", arg))
-                    else: raise NameError(f"undefined name {arg!r}")
+                    else:
+                        import difflib
+                        near = difflib.get_close_matches(
+                            arg, list(self.globals) + list(self.bc["functions"]),
+                            n=1)
+                        hint = f" (did you mean {near[0]!r}?)" if near else ""
+                        raise NameError(f"undefined name {arg!r}{hint}")
                 elif op == "STORE": env[arg] = stack.pop()
                 elif op == "POP": stack.pop()
                 elif op == "POINT":

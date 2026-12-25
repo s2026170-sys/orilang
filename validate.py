@@ -264,6 +264,10 @@ def validate_source(src, paper_area=10000.0, outlines=None):
         states, vm = panel_states(src)
     except Exception as e:
         return [f"execution failed: {e}"]
+    if states:
+        # paper area comes from the sheet itself (rectangle support);
+        # the paper_area argument is only a fallback
+        paper_area = sum(poly_area(f.folded) for f in states[0].faces)
     for step, state in enumerate(states):
         outline = outlines[step] if outlines and step < len(outlines) else None
         for p in validate_state(state.faces, paper_area, outline):
