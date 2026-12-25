@@ -72,6 +72,52 @@ def shared_edge(f1: Face, f2: Face):
         if best and best[0] > 1e-7: return (best[1], best[2])
     return None
 
+def narrow_lower_geometry(left, right, bottom, axis):
+    """Geometry of folding the two lower edges of a bird base to its
+    centre line (crane reference step 12).
+
+    left/right are the side corners, bottom the lower point, axis a
+    point on the centre line above bottom (e.g. the upper tip).  The
+    lower edges bottom->left and bottom->right fold onto the centre
+    line, so each side corner lands at dst on the axis at distance
+    |bottom-left| from bottom, and each crease runs from bottom to
+    its intersection with the left-right line.  Only the lower,
+    split half is narrowed; the upper triangle left/right/axis-tip
+    is not touched.  Returns (dst, crease_left_top, crease_right_top).
+    Raises if the four points do not form that symmetric kite."""
+    L, R, B, A = (tuple(map(float, p)) for p in (left, right, bottom, axis))
+    if abs(math.dist(B, L) - math.dist(B, R)) > 1e-6:
+        raise ValueError("narrow_lower: side corners not equidistant from bottom")
+    ax = (A[0] - B[0], A[1] - B[1])
+    n = math.hypot(*ax)
+    if n < 1e-9:
+        raise ValueError("narrow_lower: axis point coincides with bottom")
+    u = (ax[0] / n, ax[1] / n)
+    mid = ((L[0] + R[0]) / 2, (L[1] + R[1]) / 2)
+    # midpoint of left/right must lie on the axis, left-right across it
+    if abs((mid[0] - B[0]) * u[1] - (mid[1] - B[1]) * u[0]) > 1e-6:
+        raise ValueError("narrow_lower: left/right midpoint is not on the axis")
+    if abs((R[0] - L[0]) * u[0] + (R[1] - L[1]) * u[1]) > 1e-6:
+        raise ValueError("narrow_lower: left-right is not perpendicular to the axis")
+    if (mid[0] - B[0]) * u[0] + (mid[1] - B[1]) * u[1] <= 0:
+        raise ValueError("narrow_lower: side corners are not above the bottom point")
+    d = math.dist(B, L)
+    dst = (B[0] + u[0] * d, B[1] + u[1] * d)
+
+    def crease_top(corner):
+        v = ((corner[0] - B[0]) / d, (corner[1] - B[1]) / d)
+        direction = (u[0] + v[0], u[1] + v[1])  # angle bisector at bottom
+        # intersect B + t*direction with the left-right line
+        e = (R[0] - L[0], R[1] - L[1])
+        den = direction[0] * e[1] - direction[1] * e[0]
+        if abs(den) < 1e-12:
+            raise ValueError("narrow_lower: crease does not meet the left-right line")
+        t = ((L[0] - B[0]) * e[1] - (L[1] - B[1]) * e[0]) / den
+        return (B[0] + t * direction[0], B[1] + t * direction[1])
+
+    return dst, crease_top(L), crease_top(R)
+
+
 class FaceState:
     def __init__(self, faces: list[Face], size: float = 100.0):
         self.faces = faces  # bottom -> top
@@ -503,6 +549,94 @@ class FaceState:
         # tuck inside: middle of the stack
         k = len(stay)//2
         return FaceState(stay[:k] + moved[::-1] + stay[k:], self.size)
+
+    def narrow_lower_point(self, left, right, bottom, axis, which="TOP_HALF"):
+        """Fold the lower edges of a bird base to the centre line
+        (crane reference step 12), narrowing ONLY the lower split
+        half.  The upper triangle (the thick wing/body triangle
+        above the left-right line) is left exactly as it is.
+
+        Face-graph rewrite: the faces that form the lower point are
+        those containing both the bottom point and a side corner
+        (upper faces contain a side corner but not the bottom, so
+        they never move).  Each selected face is split by its crease
+        (bottom -> crease top on the left-right line, the angle
+        bisector at bottom) and the side-corner piece is reflected
+        rigidly onto the centre line; the rest stays.  which selects
+        the layer group: "TOP_HALF" folds the front half of the
+        lower-point stack (first side), "ALL" folds every remaining
+        wide lower face (the back half, after turning over).
+        Moved pieces land on top (valley fold).  Area conservation
+        and hinge coincidence/bending are checked; a torn hinge
+        raises instead of producing a plausible outline."""
+        L, R, B = (tuple(map(float, p)) for p in (left, right, bottom))
+        dst, _, _ = narrow_lower_geometry(L, R, B, axis)
+        wide = [i for i, f in enumerate(self.faces)
+                if any(math.dist(p, B) < 1e-6 for p in f.folded)
+                and any(math.dist(p, L) < 1e-6 or math.dist(p, R) < 1e-6
+                        for p in f.folded)]
+        if not wide:
+            raise ValueError("narrow_lower: no wide lower-point faces "
+                             "(already narrowed, or not a bird base)")
+        if which == "TOP_HALF":
+            if len(wide) % 2:
+                raise ValueError("narrow_lower: odd number of lower faces, "
+                                 "cannot split front/back halves")
+            sel = set(wide[len(wide) // 2:])
+        elif which == "ALL":
+            sel = set(wide)
+        else:
+            raise ValueError(f"narrow_lower: bad which={which!r} "
+                             "(use TOP_HALF or ALL)")
+        stay, moved = [], []
+        for i, face in enumerate(self.faces):
+            if i not in sel:
+                stay.append(face)
+                continue
+            src = L if any(math.dist(p, L) < 1e-6 for p in face.folded) else R
+            mid = ((src[0] + dst[0]) / 2, (src[1] + dst[1]) / 2)
+            d = (dst[0] - src[0], dst[1] - src[1])
+            a = (mid[0] - d[1], mid[1] + d[0])
+            b = (mid[0] + d[1], mid[1] - d[0])
+            refl = reflect_mat(a, b)
+            inv = invert(face.mat)
+            la, lb = apply(inv, a), apply(inv, b)
+            for keep_pos in (True, False):
+                part = clip(face.orig, la, lb, keep_pos)
+                if not part:
+                    continue
+                nf = Face(part, face.mat)
+                cen = (sum(p[0] for p in nf.folded) / len(part),
+                       sum(p[1] for p in nf.folded) / len(part))
+                if (side_of(cen, a, b) > 0) == (side_of(src, a, b) > 0):
+                    moved.append(Face(part, compose(refl, face.mat)))
+                else:
+                    stay.append(nf)
+        if not moved:
+            raise ValueError("narrow_lower: nothing moved")
+        faces = stay + moved[::-1]
+        total = sum(area(f.folded) for f in faces)
+        if abs(total - self.size * self.size) > 1e-6:
+            raise ValueError(f"narrow_lower: face area {total} != sheet area")
+        for i in range(len(faces)):
+            for j in range(i + 1, len(faces)):
+                edge = shared_edge(faces[i], faces[j])
+                if edge is None:
+                    continue
+                p = [apply(faces[i].mat, edge[0]), apply(faces[i].mat, edge[1])]
+                q = [apply(faces[j].mat, edge[0]), apply(faces[j].mat, edge[1])]
+                dist = min(max(math.dist(p[0], q[0]), math.dist(p[1], q[1])),
+                           max(math.dist(p[0], q[1]), math.dist(p[1], q[0])))
+                # bent hinge: pocket opening rotates a shared edge
+                # about one fixed endpoint, length preserved
+                bent = (min(math.dist(p[0], q[0]), math.dist(p[0], q[1]),
+                            math.dist(p[1], q[0]), math.dist(p[1], q[1])) < 1e-6
+                        and abs(math.dist(*p) - math.dist(*q)) < 1e-6)
+                if dist > 1e-6 and not bent:
+                    raise ValueError(
+                        f"narrow_lower: hinge between faces {i} and {j} "
+                        f"would tear (shared edge lands {dist:.3f} apart)")
+        return FaceState(faces, self.size)
 
     def reverse_points(self, src, dsts):
         """Inside-reverse BOTH points sharing the tip at src (neck and

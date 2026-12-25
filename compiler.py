@@ -11,7 +11,7 @@ are rejected at run time with the source line.
 """
 from __future__ import annotations
 import re, json, struct
-from engine2 import FaceState
+from engine2 import FaceState, narrow_lower_geometry
 from orilang import render_svg
 
 # ---------- lexer ----------
@@ -284,7 +284,7 @@ class VM:
             "faces": lambda: len(self.state.faces) if self.state else 0,
             "crimp": self._crimp, "petal": self._petal,
             "squash": self._squash, "sink": self._sink,
-            "rabbit_ear": self._rabbit_ear, "lift": self._lift, "squash_pocket": self._squash_pocket, "collapse_pocket": self._collapse_pocket, "precrease": self._precrease, "squash_to": self._squash_to, "split_line": self._split_line, "petal_fold": self._petal_fold, "kite_precrease": self._kite_precrease, "annotate_arrow": self._annotate_arrow, "fold_to_center": self._fold_to_center, "reverse_point": self._reverse_point, "reverse_points": self._reverse_points, "show": self._show,
+            "rabbit_ear": self._rabbit_ear, "lift": self._lift, "squash_pocket": self._squash_pocket, "collapse_pocket": self._collapse_pocket, "precrease": self._precrease, "squash_to": self._squash_to, "split_line": self._split_line, "petal_fold": self._petal_fold, "kite_precrease": self._kite_precrease, "annotate_arrow": self._annotate_arrow, "fold_to_center": self._fold_to_center, "fold_lower_to_center": self._fold_lower_to_center, "reverse_point": self._reverse_point, "reverse_points": self._reverse_points, "show": self._show,
         }
     def _attach_arrow(self, arrow):
         # arrow: (src, dst, kind) or (src, dst, kind, crease_a, crease_b);
@@ -422,6 +422,23 @@ class VM:
         self.state = self.state.fold_p2p(b, dst, "VALLEY", layers, "TOP",
                                          allow_bend=True)
         self._record("FOLD_TO_CENTER")
+    def _fold_lower_to_center(self, left, right, bottom, axis, which="TOP_HALF"):
+        """Reference step 12: fold the LOWER edges of the bird base to
+        the centre line, one side at a time.  Only the lower split
+        half narrows; the upper thick triangle (wings/body) stays.
+        which="TOP_HALF" folds the front layer group, then after
+        turn_over which="ALL" folds the remaining wide lower faces
+        (the back group, now facing front).  Arrows go from the side
+        corners to their landing point on the centre line, with the
+        explicit crease segment bottom -> crease top, so no dashed
+        line is drawn across the upper triangle."""
+        left, right, bottom, axis = (tuple(left), tuple(right),
+                                     tuple(bottom), tuple(axis))
+        dst, crease_l, crease_r = narrow_lower_geometry(left, right, bottom, axis)
+        self._attach_arrow((left, dst, "VALLEY", bottom, crease_l))
+        self._attach_arrow((right, dst, "VALLEY", bottom, crease_r))
+        self.state = self.state.narrow_lower_point(left, right, bottom, axis, which)
+        self._record("FOLD_LOWER_TO_CENTER")
     def _reverse_point(self, src, dst, skip=0, take=8):
         """Reference step 13: inside-reverse only the neck/tail point
         layers (skip/take select them in the stack at src); the wing

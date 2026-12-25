@@ -35,16 +35,18 @@ OUTLINES = [
     [(_T, _T), (_A, 50), (0, 50), (0, 0), (50, 0), (50, _A)],
     # 11 bird base: both petals done, narrow kite tip/crease-ends/open
     [(_T, _T), (_A, 50), (0, 0), (50, _A)],
-    # 12a front flaps to centre: outline still bird base (back is wide)
+    # 12a front lower done: outline still bird base (back lower still wide)
     [(_T, _T), (_A, 50), (0, 0), (50, _A)],
     # 12b turn over (symbol only, no fold arrows)
     [(_T, _T), (_A, 50), (0, 0), (50, _A)],
-    # 12c back flaps to centre: SAME wide bird-base outline as 12b,
+    # 12c back lower to centre: SAME wide bird-base outline as 12b,
     # carrying the inward arrows (operation panel = pre-state)
     [(_T, _T), (_A, 50), (0, 0), (50, _A)],
-    # 12d back-fold result / inside-reverse operation panel: narrower kite
-    [(0, 0), (32.355211543, 13.401967434), (70.308361424, 69.739399698), (_T, _T),
-     (69.739399698, 70.308361424), (13.401967434, 32.355211543)],
+    # 12d back-fold result / inside-reverse operation panel: ONLY the
+    # lower split half is narrowed.  Outline = upper thick triangle
+    # tip/side-corners, crease tops on the side-corner line, lower point.
+    [(_T, _T), (_A, 50), (28.32272486752608, 42.38795325112868), (0, 0),
+     (42.38795325112868, 28.32272486752608), (50, _A)],
     # 13 neck & tail done: ALL lower-point layers inside-reversed
     # diagonally up/out; downward legs vanish, W/crown silhouette.
     # Exact union boundary is self-touching (slivers), so no outline
@@ -53,8 +55,8 @@ OUTLINES = [
 ]
 EXPECTED_FOOTPRINT = [10000, 5000, 2500, 3750, 3750, 2500,
                       2500, 2500, 3106.601717798, 3106.601717798, 2071.067811865,
-                      2071.067811865, 2071.067811865, 2071.067811865, 1354.394329374, 1320.708261745]
-EXPECTED_FACES = [1, 2, 4, 6, 6, 8, 8, 8, 14, 14, 20, 28, 28, 28, 40, 48]
+                      2071.067811865, 2071.067811865, 2071.067811865, 1532.8148243818825, 1279.261842153825]
+EXPECTED_FACES = [1, 2, 4, 6, 6, 8, 8, 8, 14, 14, 20, 24, 24, 24, 28, 44]
 
 problems = validate_source(SRC, outlines=OUTLINES)
 assert not problems, problems
@@ -153,10 +155,11 @@ print("panel labels unique, auto-numbered 1-16:", labels[-4:])
 assert vm.history[12][0] == "TURN_OVER" and not vm.history[12][2], vm.history[12]
 assert EXPECTED_FOOTPRINT[12] == EXPECTED_FOOTPRINT[13] > EXPECTED_FOOTPRINT[14]
 assert vm.history[13][2] and vm.history[14][2]
-# panel 16 W/crown silhouette in display coords (rotate +45 about centre):
+# panel 16 silhouette in display coords (rotate +45 about centre):
 # downward legs gone (min y was -70.7 in panel 15), neck/tail tips at
-# (+-32, +10) sticking out past the wing body (half-width 13.4) and
-# above its widest point (y=-38.4); wing tip still at top (y=29.3).
+# (+-32, +10); the upper thick triangle is untouched (side corners
+# at (+-20.71, -20.71), tip at y=29.3), so the centre mountain is
+# thick and the neck/tail mountains are thin.
 def _disp(pt):
     x, y = pt[0] - 50.0, pt[1] - 50.0
     c = math.sqrt(0.5)
@@ -169,7 +172,67 @@ for tip in [(-32.0, 10.0), (32.0, 10.0)]:
     assert any(math.dist(p, tip) < 1e-6 for p in pts16), tip
 assert max(p[0] for p in pts16) > 30 and min(p[0] for p in pts16) < -30
 assert abs(max(p[1] for p in pts16) - 29.28932188134524) < 1e-6
-print("panel 16 W silhouette OK: legs gone, neck/tail tips at (+-32,+10)")
+print("panel 16 silhouette OK: legs gone, neck/tail tips at (+-32,+10)")
+
+# --- step 12 geometry: upper half thick, lower half narrow ---
+# Covered x-intervals of the union at a display height y.
+def _intervals(state, y):
+    iv = []
+    for f in state.faces:
+        poly = [_disp(p) for p in f.folded]
+        xs = []
+        for i in range(len(poly)):
+            x1, y1 = poly[i]; x2, y2 = poly[(i + 1) % len(poly)]
+            if (y1 - y) * (y2 - y) < 0:
+                xs.append(x1 + (x2 - x1) * (y - y1) / (y2 - y1))
+        if len(xs) >= 2:
+            iv.append((min(xs), max(xs)))
+    iv.sort(); merged = []
+    for a, b in iv:
+        if merged and a <= merged[-1][1] + 1e-9:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+        else:
+            merged.append((a, b))
+    return merged
+
+# panel 15 (step 12 done): width above the side corners (y=-10,
+# upper thick triangle) is about twice the width below (y=-30,
+# narrowed lower point); side corners themselves are untouched.
+w_upper = _intervals(states[14], -10)[0]
+w_lower = _intervals(states[14], -30)[0]
+assert abs((w_upper[1] - w_upper[0]) - 32.55) < 0.01, w_upper
+assert abs((w_lower[1] - w_lower[0]) - 16.20) < 0.01, w_lower
+assert (w_upper[1] - w_upper[0]) > 1.9 * (w_lower[1] - w_lower[0])
+for corner in [(-20.71067811865476, -20.71067811865476),
+               (20.71067811865476, -20.71067811865476)]:
+    assert any(math.dist(p, corner) < 1e-6 for p in pts15), corner
+    assert any(math.dist(p, corner) < 1e-6 for p in pts16), corner
+print(f"step 12 OK: upper width {w_upper[1]-w_upper[0]:.2f} > "
+      f"lower width {w_lower[1]-w_lower[0]:.2f}, side corners untouched")
+
+# panel 16: three mountains at y=0 -- thin neck, THICK centre body,
+# thin tail.  The centre interval must be far wider than each side.
+iv16 = _intervals(states[15], 0)
+assert len(iv16) == 3, iv16
+widths16 = [b - a for a, b in iv16]
+assert widths16[1] > 5 * widths16[0] and widths16[1] > 5 * widths16[2], widths16
+print(f"panel 16 three mountains OK: neck {widths16[0]:.2f}, "
+      f"centre {widths16[1]:.2f}, tail {widths16[2]:.2f}")
+
+# narrow_lower_point refuses non-bird-base geometry and re-narrowing
+for bad_args in [((0, 50), (50, 20.71067811865476), (0, 0), (_T, _T), "TOP_HALF"),
+                 ((_A, 50), (50, _A), (0, 0), (_T, _T), "SIDEWAYS")]:
+    try:
+        states[10].narrow_lower_point(*bad_args)
+        raise AssertionError(f"narrow_lower accepted {bad_args}")
+    except ValueError:
+        pass
+try:
+    states[14].narrow_lower_point((_A, 50), (50, _A), (0, 0), (_T, _T), "ALL")
+    raise AssertionError("narrow_lower re-narrowed an already narrow point")
+except ValueError:
+    pass
+print("narrow_lower_point rejects bad geometry / re-narrowing")
 print("panel semantics OK: 13 turn-over only, 14 wide+inward, "
       "15 narrow+outward, 16 neck/tail done")
 print("all crane tests passed (steps 1-13, 16 panels)")
