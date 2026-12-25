@@ -23,6 +23,9 @@ fold_to_center((20.71067811865476, 50), (50, 20.71067811865476), (32.5, 32.5), "
 turn_over(-90);
 show();
 fold_to_center((20.71067811865476, 50), (50, 20.71067811865476), (32.5, 32.5), "TOP18");
-# neck/tail: the two middle point layers split diagonally outward/up
-# (display: up 50, sideways +-15 from the lower point)
-reverse_point((0, 0), [(45.96194077712563, 24.748737341529164), (24.748737341529164, 45.96194077712563)], 2, 2);
+# neck/tail: ALL layers of the lower point split left/right and
+# inside-reverse diagonally up/out (display: tips at (+-32, +10)
+# relative to centre, i.e. up 80.7 / sideways 32 from the lower
+# point), tucked inside the wing stack.  The downward legs vanish;
+# the body triangle remains with neck/tail sticking out sideways-up.
+reverse_points((0, 0), [(34.44365081389596, 79.698484809835), (79.698484809835, 34.44365081389596)]);
