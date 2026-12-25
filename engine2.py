@@ -234,7 +234,7 @@ class FaceState:
         raise ValueError(f"fold_selected: bad layer spec {layers!r}")
 
     def fold_selected(self, a, b, src, kind="VALLEY", layers="ALL",
-                      place="TOP", insert_below=None):
+                      place="TOP", insert_below=None, insert_above=None):
         """Fold only the selected layers across crease a-b.
 
         The moving side is the side containing src.  Selected faces
@@ -297,13 +297,34 @@ class FaceState:
         stay = [f for f, m, _ in pieces if not m]
         moved = [Face(f.orig, compose(refl, f.mat)) for f, m, _ in pieces if m]
         if insert_below is not None:
-            # insert moved pieces immediately below the lowest staying
-            # piece that came from one of the given original faces
+            # Insert moved pieces below the lowest staying piece that
+            # came from one of the insert_below original faces, and
+            # (when insert_above is given) immediately above that
+            # original face's staying piece.  The staying pieces keep
+            # their relative order exactly; only the moved bundle
+            # changes position.  insert_above is how tuck_into_pocket
+            # puts the tip in the pocket INTERIOR (above the pocket
+            # back wall) instead of immediately below the pocket
+            # front wall -- the latter would jump the moved piece
+            # over unrelated front faces that happen to sit below
+            # the front wall in the global stack (kabuto horns,
+            # which ended up behind the tucked point).
             stay_orig = [o for _, m, o in pieces if not m]
             idx = [k for k, o in enumerate(stay_orig) if o in insert_below]
             if not idx:
                 raise ValueError("fold_selected: insert_below faces do not stay")
             k = min(idx)
+            if insert_above is not None:
+                above = [k2 for k2, o in enumerate(stay_orig)
+                         if o == insert_above]
+                if not above:
+                    raise ValueError(
+                        "fold_selected: insert_above face does not stay")
+                k = max(above) + 1
+                if k > min(idx):
+                    raise ValueError(
+                        "fold_selected: insert_above is not below "
+                        "insert_below (no pocket interior there)")
             faces = stay[:k] + moved[::-1] + stay[k:]
         elif place == "TOP":
             faces = stay + moved[::-1]
@@ -334,8 +355,19 @@ class FaceState:
             the pocket for a stretch after the mouth,
         (4) dst ends up hidden under staying faces (inside the
             model), not exposed on top of the front.
-        Moved pieces are inserted immediately below the lowest
-        pocket face.  Returns (new_state, info) where info has the
+        Moved pieces are inserted into the pocket INTERIOR: below
+        the pocket front-wall faces and immediately above the
+        pocket back wall (the topmost non-pocket face covering a
+        point just inside the mouth).  Inserting immediately below
+        the front wall instead was a language bug: in the global
+        stack the front wall can sit above unrelated front faces
+        (kabuto horns below the band in stack order), and the
+        tucked piece then jumped over them and covered them, so
+        parts that were on the front went to the back.  With the
+        interior rule every staying face above the back wall --
+        horns included -- stays in front of the tucked piece, and
+        staying faces keep their relative order exactly.
+        Returns (new_state, info) where info has the
         mouth point (where the arrow head belongs: the tip itself
         disappears inside, so an arrow to dst would lie), the hidden
         dst, and the crease segments still visible (the part of the
@@ -405,8 +437,24 @@ class FaceState:
                 crease_segments.append(
                     ((a[0] + t0 * cd[0], a[1] + t0 * cd[1]),
                      (a[0] + t1 * cd[0], a[1] + t1 * cd[1])))
+        # pocket back wall: topmost non-pocket, non-moving face
+        # covering a point just inside the mouth along src->dst.
+        # The tucked pieces go immediately above it (pocket
+        # interior), below every front face above it.
+        t_in = mouth_t + 0.25 * (1 - mouth_t)
+        inside_pt = (src[0] + t_in * d[0], src[1] + t_in * d[1])
+        back_wall = None
+        for i, f in enumerate(self.faces):
+            if i in pocket_sel or i in sel:
+                continue
+            if self._contains(f.folded, inside_pt):
+                back_wall = i
+        if back_wall is None:
+            raise ValueError("tuck_into_pocket: no pocket back wall "
+                             "inside the mouth (not a pocket interior)")
         state = self.fold_selected(a, b, src, "MOUNTAIN", layers,
-                                   insert_below=pocket_sel)
+                                   insert_below=pocket_sel,
+                                   insert_above=back_wall)
         # dst must be hidden: some staying face above the tucked
         # pieces covers it (the tip is inside the model)
         covering = [i for i, f in enumerate(state.faces)

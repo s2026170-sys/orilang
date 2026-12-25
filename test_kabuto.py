@@ -180,13 +180,46 @@ print("colours OK: blue body/horns/peak, white band and centre "
 
 # layer order at the band centre (display (0,-30)): the tucked
 # back point lies INSIDE the pocket -- below the white centre
-# triangle and the band faces, which are topmost there.  The
-# tucked tip reaches the top point of the diamond (internal
-# (50,50)) inside the stack, behind the white triangle.
+# triangle and the band faces, which are topmost there, and
+# immediately above the pocket back wall (face 5).  The tucked
+# tip reaches the top point of the diamond (internal (50,50))
+# inside the stack, behind the white triangle.
 r = math.sqrt(2)
 cover = _covering(states[10], (50 - 30 * r / 2, 50 - 30 * r / 2))
-assert cover[-4:] == [14, 15, 16, 17], cover
+assert cover == [0, 1, 2, 3, 4, 5, 6, 15, 16, 17], cover
 tuck, white_tri, band = cover[-4], cover[-3], cover[-1]
+assert tuck == 6 and cover[cover.index(tuck) - 1] == 5  # above back wall
+
+# REGRESSION (front parts must not go to the back): inserting the
+# tucked piece immediately below the pocket front wall jumped it
+# over the horn faces (below the band in stack order), covering
+# the horns in the final panel.  The pocket-interior rule keeps
+# every staying face above the back wall in front of the tucked
+# piece: horns (panel-10 faces 10-13) are panel-11 faces 11-14,
+# all above the tucked piece, and the staying faces keep their
+# exact relative order (panel-11 faces 1-5 and 7-17 are panel-10
+# faces 1-16, by side + orig centroid signature).
+def _sig(f):
+    return (f.side,
+            round(sum(p[0] for p in f.orig) / len(f.orig), 6),
+            round(sum(p[1] for p in f.orig) / len(f.orig), 6))
+assert [_sig(f) for f in states[10].faces[1:6]] + \
+       [_sig(f) for f in states[10].faces[7:]] == \
+       [_sig(f) for f in states[9].faces[1:]]
+horn_idx = [i for i, f in enumerate(states[10].faces)
+            if any(math.dist(p, (20, 60)) < 1e-9 or
+                   math.dist(p, (60, 20)) < 1e-9 for p in f.folded)]
+assert horn_idx == [11, 12, 13, 14], horn_idx
+assert all(i > tuck for i in horn_idx)
+# where a horn overlaps the central body, the horn is the visible
+# top face (coloured), not the tucked piece behind it
+for dx in (-20, 20):
+    pt = (50 + (dx - 18) * r / 2, 50 + (-18 - dx) * r / 2)
+    cov = _covering(states[10], pt)
+    assert cov[-1] in horn_idx, (dx, cov)
+    assert states[10].faces[cov[-1]].side == "FRONT"
+print("front stays front OK: horns above tucked piece, staying "
+      "relative order unchanged, horns visible over central body")
 assert any(math.dist(p, (50, 50)) < 1e-9
            for p in states[10].faces[tuck].folded)
 # band/white-triangle faces are the front remaining region
