@@ -467,6 +467,43 @@ class FaceState:
         a = (mid[0]-d[1], mid[1]+d[0]); b = (mid[0]+d[1], mid[1]-d[0])
         return self.fold_line(a, b, side_of(src,a,b) > 0, kind, layers, place, allow_bend)
 
+    def reverse_point(self, src, dst, skip=0, take=8):
+        """Inside-reverse the point at src up to dst: only the middle
+        layers that actually form the neck/tail points move; they are
+        split by the crease (perpendicular bisector of src->dst),
+        reflected, and tucked inside the stack. Other layers sharing
+        the point (wings) stay put."""
+        cand = [i for i, f in enumerate(self.faces)
+                if any(math.dist(p, src) < 1e-6 for p in f.folded)]
+        if len(cand) <= skip:
+            raise ValueError("reverse_point: no point layers at src")
+        sel = set(cand[skip:skip+take])
+        mid = ((src[0]+dst[0])/2, (src[1]+dst[1])/2)
+        d = (dst[0]-src[0], dst[1]-src[1])
+        a = (mid[0]-d[1], mid[1]+d[0]); b = (mid[0]+d[1], mid[1]-d[0])
+        refl = reflect_mat(a, b)
+        stay, moved = [], []
+        for i, face in enumerate(self.faces):
+            if i not in sel:
+                stay.append(face); continue
+            inv = invert(face.mat)
+            la, lb = apply(inv, a), apply(inv, b)
+            for keep_pos in (True, False):
+                part = clip(face.orig, la, lb, keep_pos)
+                if not part: continue
+                nf = Face(part, face.mat)
+                cen = (sum(p[0] for p in nf.folded)/len(part),
+                       sum(p[1] for p in nf.folded)/len(part))
+                if (side_of(cen, a, b) > 0) == (side_of(src, a, b) > 0):
+                    moved.append(Face(part, compose(refl, face.mat)))
+                else:
+                    stay.append(nf)
+        if not moved:
+            raise ValueError("reverse_point: nothing moved")
+        # tuck inside: middle of the stack
+        k = len(stay)//2
+        return FaceState(stay[:k] + moved[::-1] + stay[k:], self.size)
+
     def turn_over(self, rotate_deg=0.0):
         """Flip the model over, optionally rotating it in the plane to
         the working orientation for the next step (one diagram panel)."""

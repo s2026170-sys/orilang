@@ -284,7 +284,7 @@ class VM:
             "faces": lambda: len(self.state.faces) if self.state else 0,
             "crimp": self._crimp, "petal": self._petal,
             "squash": self._squash, "sink": self._sink,
-            "rabbit_ear": self._rabbit_ear, "lift": self._lift, "squash_pocket": self._squash_pocket, "collapse_pocket": self._collapse_pocket, "precrease": self._precrease, "squash_to": self._squash_to, "split_line": self._split_line, "petal_fold": self._petal_fold, "kite_precrease": self._kite_precrease, "annotate_arrow": self._annotate_arrow,
+            "rabbit_ear": self._rabbit_ear, "lift": self._lift, "squash_pocket": self._squash_pocket, "collapse_pocket": self._collapse_pocket, "precrease": self._precrease, "squash_to": self._squash_to, "split_line": self._split_line, "petal_fold": self._petal_fold, "kite_precrease": self._kite_precrease, "annotate_arrow": self._annotate_arrow, "fold_to_center": self._fold_to_center, "reverse_point": self._reverse_point,
         }
     def _attach_arrow(self, arrow):
         # arrow: (src, dst, kind) or (src, dst, kind, crease_a, crease_b);
@@ -409,6 +409,23 @@ class VM:
         reference step 8, before the squash panel)."""
         self._record("ANNOTATE", arrow=[(tuple(src), tuple(dst), "VALLEY",
                                          tuple(crease_a), tuple(crease_b))])
+    def _fold_to_center(self, a, b, dst):
+        """Reference step 12: fold both side flaps to the centre line
+        (front and back in one panel; arrows on the previous panel)."""
+        a, b, dst = tuple(a), tuple(b), tuple(dst)
+        self._attach_arrow((a, dst, "VALLEY"))
+        self._attach_arrow((b, dst, "VALLEY"))
+        self.state = self.state.fold_p2p(a, dst, "VALLEY", "ALL", "TOP",
+                                         allow_bend=True)
+        self.state = self.state.fold_p2p(b, dst, "VALLEY", "ALL", "TOP",
+                                         allow_bend=True)
+        self._record("FOLD_TO_CENTER")
+    def _reverse_point(self, src, dst):
+        """Reference step 13: inside-reverse the two lower points."""
+        src, dst = tuple(src), tuple(dst)
+        self._attach_arrow((src, dst, "VALLEY"))
+        self.state = self.state.reverse_point(src, dst)
+        self._record("INSIDE_REVERSE_POINTS")
     def _undo(self):
         # restore previous state (precrease and unfold)
         if len(self._states) < 2: raise RuntimeError("nothing to undo")

@@ -1,4 +1,4 @@
-"""Render + validate the crane diagram (reference 1-11, bird base).
+"""Render + validate the crane diagram (reference 1-13).
 
 Usage: python3 render_crane.py [output.svg]
 Writes the SVG and a same-name PNG preview (drawn with PIL from the
@@ -26,6 +26,8 @@ LABELS = [
     "9. squash pocket (petal)",
     "10. turn over",
     "11. petal other side: bird base",
+    "12. fold flaps to centre",
+    "13. inside reverse points",
 ]
 
 
