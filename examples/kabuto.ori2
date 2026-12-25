@@ -1,0 +1,53 @@
+# Kabuto (samurai helmet), traditional model, flat steps only.
+# Opening the pocket to wear it (3D shaping) is out of scope.
+#
+# Reference steps: 1 fold in half diagonally (triangle, point down),
+# 2 left/right corners down to the bottom point (diamond),
+# 3 front flaps up to the top point, 4 fold the points out into
+# horns, 5 front layer of the bottom point up, 6 fold up again
+# (front band), 7 tuck the back point inside the band.
+# Paired moves (left/right) get one panel each, so 11 panels:
+# operation panel = pre-operation shape + arrows/crease, next
+# panel = result (which carries the next operation's arrows).
+#
+# Internal coordinates are the sheet's own (0..100); the renderer
+# rotates every panel by +45 degrees for display, so panel 1 is the
+# reference diamond.  In display coordinates the diamond vertices
+# are top (0,70.71), bottom (0,-70.71), left (-70.71,0),
+# right (70.71,0); after step 2 the model is the diamond with top
+# (0,0), sides (+-35.36,-35.36), bottom (0,-70.71).  Internal
+# points used below: bottom point (0,0), top point of the diamond
+# (50,50), side corners (0,50) and (50,0), diamond centre (25,25).
+paper(100);
+# ref 1: top corner down to the bottom corner -> triangle
+fold_flap([[(100, 100), (0, 0)]], (0, 100), (100, 0), "ALL", "TOP", VALLEY);
+# ref 2: left corner (both layers) down to the bottom point
+fold_flap([[(0, 100), (0, 0)]], (0, 50), (50, 50), "ALL", "TOP", VALLEY);
+# ref 2: right corner (both layers) down -> diamond
+fold_flap([[(100, 0), (0, 0)]], (50, 0), (50, 50), "ALL", "TOP", VALLEY);
+# ref 3: front left flap (the top 2 layers over the left half of
+# the lower triangle; the back layers under it stay) up to the top
+fold_flap([[(0, 25), (25, 50)]], (0, 50), (25, 25), "AT(8.3333333333, 25):TOP2", "TOP", VALLEY);
+# ref 3: front right flap up the same way
+fold_flap([[(25, 0), (50, 25)]], (25, 25), (50, 0), "AT(25, 8.3333333333):TOP2", "TOP", VALLEY);
+# ref 4: left point out into a horn.  The crease runs from the
+# diamond centre to a point a quarter of the way down the outer
+# edge of the small flap; the tip lands outside the diamond's
+# upper edge and well above the band (display (-21.21,-7.07),
+# internal (30,60)).
+fold_flap([[(50, 50), (30, 60)]], (25, 25), (37.5, 50), "AT(25, 41.6666666667):TOP2", "TOP", VALLEY);
+# ref 4: right point out into a horn (tip internal (60,30))
+fold_flap([[(50, 50), (60, 30)]], (25, 25), (50, 37.5), "AT(41.6666666667, 25):TOP2", "TOP", VALLEY);
+# ref 5: front layer only of the bottom point up to the centre of
+# the horizontal edge above it (the back layer stays pointing down)
+fold_flap([[(0, 0), (25, 25)]], (0, 25), (25, 0), "AT(10, 10):TOP1", "TOP", VALLEY);
+# ref 6: fold that front layer up again along the side-corner
+# line -> front band.  ORIG(75,75) selects exactly the pieces of
+# that one region of the sheet (the front remaining face), however
+# often it was split; the back point does not move yet.
+fold_flap([[(12.5, 12.5), (37.5, 37.5)]], (0, 50), (50, 0), "ORIG_RECT(50, 50, 100, 100)", "TOP", VALLEY);
+# ref 7: tuck the remaining back point up inside the band
+# (mountain fold behind, tip inside the pocket under the band
+# layers, not on top of the front).  ORIG_RECT(0,0,50,50) is the
+# back remaining region of the sheet.
+fold_flap([[(0, 0), (50, 50)]], (0, 50), (50, 0), "ORIG_RECT(0, 0, 50, 50)", "UNDER_TOP2", MOUNTAIN);
