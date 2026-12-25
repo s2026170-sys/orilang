@@ -8,6 +8,11 @@ from __future__ import annotations
 import math, re
 from dataclasses import dataclass, field
 
+from layer_order import (derive_relations_from_order,
+                         layer_depths as _relation_depths,
+                         point_in_poly as _rel_point_in_poly,
+                         transform_relations, visible_pieces)
+
 Pt = tuple[float, float]
 
 def reflect(p: Pt, a: Pt, b: Pt) -> Pt:
@@ -55,8 +60,18 @@ class Layer:
 
 @dataclass
 class OrigamiState:
-    layers: list[Layer] = field(default_factory=list)  # bottom -> top
+    layers: list[Layer] = field(default_factory=list)  # bottom -> top view
     size: float = 100.0
+    # Region-wise partial layer order (layer_order.py, SPEC
+    # section 19).  None derives the complete relations implied
+    # by the list view; the face-graph engine passes its real
+    # relations, which can weave where no total order can.
+    relations: tuple | None = None
+
+    def __post_init__(self):
+        if self.relations is None:
+            self.relations = derive_relations_from_order(
+                [layer.poly for layer in self.layers])
 
     @classmethod
     def paper(cls, size: float = 100.0) -> "OrigamiState":
@@ -126,14 +141,21 @@ class OrigamiState:
         layers = [Layer([(s-x, y) for x, y in l.poly],
                         "BACK" if l.side == "FRONT" else "FRONT")
                   for l in reversed(self.layers)]
-        return OrigamiState(layers, s)
+        n = len(self.layers)
+        relations = transform_relations(
+            self.relations, lambda p: (s - p[0], p[1]), swap=True,
+            index_map={i: n - 1 - i for i in range(n)})
+        return OrigamiState(layers, s, relations=relations)
 
     def rotate(self, deg: float) -> "OrigamiState":
         c = self.size / 2; r = math.radians(deg)
         def rot(p):
             x, y = p[0]-c, p[1]-c
             return (c + x*math.cos(r) - y*math.sin(r), c + x*math.sin(r) + y*math.cos(r))
-        return OrigamiState([Layer([rot(p) for p in l.poly], l.side) for l in self.layers], self.size)
+        return OrigamiState(
+            [Layer([rot(p) for p in l.poly], l.side)
+             for l in self.layers], self.size,
+            relations=transform_relations(self.relations, rot))
 
     def to_orilang(self, step: int) -> str:
         lines = [f'<STATE step="{step}">']
@@ -202,7 +224,7 @@ def _point_in_poly(pt, poly):
             inside = not inside
     return inside
 
-def visible_face_edges(polys):
+def visible_face_edges(polys, relations=None):
     """Edges of faces where the face is actually visible.
 
     Drawing each polygon's outline as it is filled is not enough:
@@ -215,6 +237,11 @@ def visible_face_edges(polys):
     subsegment only if its own face is the topmost face covering
     a point just to one side of it -- i.e. the boundary is on the
     visible surface.  Shared edges are returned once.
+
+    "Topmost" is by the region-wise partial order when relations
+    are given (SPEC section 19): in a woven state the highest
+    list index covering a point can be the face underneath there.
+    Without relations the list order is the order (legacy states).
     """
     edges = []  # (face index, a, b)
     for i, poly in enumerate(polys):
@@ -222,12 +249,30 @@ def visible_face_edges(polys):
             a, b = poly[k], poly[(k + 1) % len(poly)]
             if math.dist(a, b) > 1e-9:
                 edges.append((i, a, b))
+    rel_boxes = None
+    if relations is not None:
+        from layer_order import bbox as _rel_bbox
+        rel_boxes = [_rel_bbox(r.region) for r in relations]
+
     def topmost(pt):
-        top = None
-        for i, poly in enumerate(polys):
-            if _point_in_poly(pt, poly):
-                top = i
-        return top
+        covering = [i for i, poly in enumerate(polys)
+                    if _point_in_poly(pt, poly)]
+        if not covering:
+            return None
+        if relations is None:
+            return covering[-1]
+        # maximal covering faces under the relations at pt;
+        # list index breaks ties (incomplete relations)
+        below = {i: set() for i in covering}
+        for r, rb in zip(relations, rel_boxes):
+            if (r.above in below and r.below in below
+                    and rb[0] - 1e-9 <= pt[0] <= rb[2] + 1e-9
+                    and rb[1] - 1e-9 <= pt[1] <= rb[3] + 1e-9
+                    and _rel_point_in_poly(pt, r.region)):
+                below[r.above].add(r.below)
+        maximal = [i for i in covering
+                   if not any(i in below[j] for j in covering)]
+        return max(maximal) if maximal else covering[-1]
     seen = set()
     out = []
     for i, a, b in edges:
@@ -297,6 +342,18 @@ def _clip_segment_convex(p, q, poly):
         if t0 > t1: return None
     return ((p[0]+t0*d[0], p[1]+t0*d[1]), (p[0]+t1*d[0], p[1]+t1*d[1]))
 
+def layer_depths(polys, relations=None):
+    """Shading depth per face: rank among the faces covering its
+    centroid in the LOCAL stack there (partial order when
+    relations are given), not its index in the whole list.
+    Index-based shading paints a flat precreased sheet in two
+    tones (its subdivision faces are not layers); local rank
+    gives every face of a single-layer sheet the same depth,
+    while a face buried in a stack still shades darker than the
+    one on top of it at that place."""
+    return _relation_depths(polys, relations)
+
+
 def render_svg(history, cols=3, cell=240, rotate_deg=0.0, labels=None,
                scale=None):
     """Fixed-scale panel diagram.
@@ -337,35 +394,48 @@ def render_svg(history, cols=3, cell=240, rotate_deg=0.0, labels=None,
         label = labels[idx] if labels and idx < len(labels) else f"{idx+1}. {name}"
         parts.append(f'<text x="{ox+14}" y="{oy+22}" font-size="14" '
                      f'font-weight="bold">{label}</text>')
-        n = len(st.layers)
-        for i, layer in enumerate(st.layers):
-            pts = " ".join(f"{x:.1f},{y:.1f}" for x, y in map(T, polys[i]))
-            depth = i / max(1, n - 1)
+        # Draw the VISIBLE part of each face (its polygon minus
+        # the regions where another face lies above it in the
+        # partial order), not a painter's algorithm over the list
+        # view: in a woven state the list order is locally wrong
+        # somewhere and would paint the under-face over the top
+        # face there.  Visible pieces partition the footprint, so
+        # every point gets its topmost face's colour and shading
+        # depth in the local stack.
+        for i, piece, depth, has_below in visible_pieces(
+                [layer.poly for layer in st.layers], st.relations):
+            layer = st.layers[i]
+            screen = [T(R(pt)) for pt in piece]
+            pts = " ".join(f"{x:.1f},{y:.1f}" for x, y in screen)
             if layer.side == "FRONT":
                 r, g, b = int(70+65*depth), int(140+66*depth), int(190+45*depth)
             else:
                 r = g = b = int(205 + 45*depth)
             parts.append(f'<polygon points="{pts}" fill="rgb({r},{g},{b})" '
                          f'stroke="#222" stroke-width="1.3" stroke-linejoin="round"/>')
-            # layer edge lines: inset outline for every layer under the top,
-            # so stacked layers read as separate sheets (standard diagram)
-            if i < n - 1:
-                screen = [T(pt) for pt in polys[i]]
+            # layer edge line: inset outline inside a visible piece
+            # that has another layer under it there, so stacked
+            # layers read as separate sheets (standard diagram).
+            # Thin sliver pieces get no inset (it would invert).
+            if has_below:
                 gx = sum(pt[0] for pt in screen)/len(screen)
                 gy = sum(pt[1] for pt in screen)/len(screen)
-                inset = []
-                for x, y in screen:
-                    d = math.hypot(gx-x, gy-y) or 1.0
-                    inset.append((x + (gx-x)/d*4.0, y + (gy-y)/d*4.0))
-                ipts = " ".join(f"{x:.1f},{y:.1f}" for x, y in inset)
-                parts.append(f'<polygon points="{ipts}" fill="none" '
-                             f'stroke="#444" stroke-width="0.9" '
-                             f'stroke-linejoin="round"/>')
+                if min(math.hypot(gx-x, gy-y) for x, y in screen) > 7.0:
+                    inset = []
+                    for x, y in screen:
+                        d = math.hypot(gx-x, gy-y) or 1.0
+                        inset.append((x + (gx-x)/d*4.0,
+                                      y + (gy-y)/d*4.0))
+                    ipts = " ".join(f"{x:.1f},{y:.1f}" for x, y in inset)
+                    parts.append(f'<polygon points="{ipts}" fill="none" '
+                                 f'stroke="#444" stroke-width="0.9" '
+                                 f'stroke-linejoin="round"/>')
         # visible face boundaries on top of all fills: a higher
         # face's fill must not erase the seam between two faces
         # that both show (kabuto centre peak), and hidden edges
         # under covering faces stay hidden
-        for seg in visible_face_edges([layer.poly for layer in st.layers]):
+        for seg in visible_face_edges(
+                [layer.poly for layer in st.layers], st.relations):
             x1, y1 = T(R(seg[0])); x2, y2 = T(R(seg[1]))
             parts.append(f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" '
                          f'y2="{y2:.1f}" stroke="#222" stroke-width="1.3"/>')
@@ -373,8 +443,11 @@ def render_svg(history, cols=3, cell=240, rotate_deg=0.0, labels=None,
         for arrow in arrows:
             src, dst, kind = arrow[0], arrow[1], arrow[2]
             # valley = blue dashed, mountain = red dash-dot
-            dash = "6,4" if kind == "VALLEY" else "10,3,2,3"
-            color = "#2563eb" if kind == "VALLEY" else "#dc2626"
+            # TUCK arrow[8] carries its crease kind (mountain for
+            # kabuto's behind-the-band tuck, valley for balloon's)
+            crease_kind = arrow[8] if len(arrow) >= 9 else kind
+            dash = "6,4" if crease_kind == "VALLEY" else "10,3,2,3"
+            color = "#2563eb" if crease_kind == "VALLEY" else "#dc2626"
             if len(arrow) >= 5:
                 # explicit crease segment, clipped per face
                 p, q = arrow[3], arrow[4]
@@ -433,7 +506,7 @@ def render_svg(history, cols=3, cell=240, rotate_deg=0.0, labels=None,
                          f'{h1[0]:.1f},{h1[1]:.1f} {h2[0]:.1f},{h2[1]:.1f}" '
                          f'fill="#111"/>')
             parts.append(f'<circle cx="{sx:.1f}" cy="{sy:.1f}" r="3.5" fill="#111"/>')
-            if kind == "TUCK" and len(arrow) >= 7:
+            if kind in ("TUCK", "SINK") and len(arrow) >= 7:
                 # hidden continuation: tip disappears into the pocket
                 # at the arrow head (mouth); dashed grey to hidden dst
                 hx, hy = T(R(arrow[6]))

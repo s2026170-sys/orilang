@@ -16,6 +16,12 @@ Checks per panel (state after each top-level statement):
 - optional expected outline per panel: union area equals the outline
   area and every face vertex lies inside the outline, so no leftover
   flap sticks out and no part of the outline is missing
+- layer relations (when the full FaceState is given): the
+  region-wise partial order must be acyclic at every sampled point
+  (face centroids); a cycle at a point, or opposite relations over
+  one region, is a physically impossible layer state (SPEC
+  section 19).  Weaving -- opposite directions over disjoint
+  regions -- is allowed.
 
 Checkpoint outlines are supplied by the caller (see
 test_crane_squarebase.py for the crane reference steps 1-6).
@@ -150,8 +156,12 @@ def crease_segments_on_paper(src, dst, faces):
     return segs
 
 
-def validate_state(faces, paper_area=10000.0, outline=None):
-    """Problems with one panel's face state (empty list = OK)."""
+def validate_state(faces, paper_area=10000.0, outline=None,
+                   state=None):
+    """Problems with one panel's face state (empty list = OK).
+
+    state, when given, is the full FaceState the faces came from;
+    its layer relations are then checked for point cycles."""
     problems = []
     total = sum(poly_area(f.folded) for f in faces)
     if abs(total - paper_area) > 1e-6:
@@ -181,6 +191,25 @@ def validate_state(faces, paper_area=10000.0, outline=None):
                 problems.append(
                     f"hinge between faces {i} and {j} torn: shared edge "
                     f"lands {dist:.2f} apart")
+    if state is not None:
+        from layer_order import cycle_at_point, validate_relations
+        polys = [f.folded for f in faces]
+        try:
+            validate_relations(polys, state.layer_relations)
+        except ValueError as e:
+            problems.append(f"layer relations invalid: {e}")
+        else:
+            for f in faces:
+                cen = (sum(p[0] for p in f.folded) / len(f.folded),
+                       sum(p[1] for p in f.folded) / len(f.folded))
+                cycle = cycle_at_point(
+                    polys, state.layer_relations, cen)
+                if cycle:
+                    problems.append(
+                        "layer order cycle at "
+                        f"({cen[0]:.2f},{cen[1]:.2f}): "
+                        + " > ".join(str(c) for c in cycle))
+                    break
     footprint = union_area([f.folded for f in faces])
     if footprint > paper_area + 1e-6:
         problems.append(f"footprint {footprint:.2f} larger than paper {paper_area:.2f}")
@@ -219,23 +248,27 @@ def validate_arrow(arrow, faces, next_faces=None):
     if not (point_on_paper(dst, faces)
             or (next_faces and point_on_paper(dst, next_faces))):
         problems.append(f"arrow head ({dst[0]:.2f},{dst[1]:.2f}) is outside the paper")
-    if _kind == "TUCK":
-        # arrow head stops at the pocket mouth; arrow[6] is the
+    if _kind in ("TUCK", "SINK"):
+        # arrow head stops where the tip disappears inside (pocket
+        # mouth for TUCK, sink crease for SINK); arrow[6] is the
         # hidden tip, which must land on the next panel's paper
         # (inside the model), and arrow[7] the visible crease segs
         if len(arrow) < 8:
-            problems.append("tuck arrow lacks hidden tip / crease segments")
+            problems.append(f"{_kind.lower()} arrow lacks hidden tip "
+                            "/ crease segments")
         else:
             hidden = arrow[6]
             if not (next_faces and point_on_paper(hidden, next_faces)):
                 problems.append(
-                    f"tuck hidden tip ({hidden[0]:.2f},{hidden[1]:.2f}) "
+                    f"{_kind.lower()} hidden tip "
+                    f"({hidden[0]:.2f},{hidden[1]:.2f}) "
                     f"is not inside the next panel's paper")
             for seg in arrow[7]:
                 for pt in seg:
                     if not point_on_paper(pt, faces):
                         problems.append(
-                            f"tuck crease end ({pt[0]:.2f},{pt[1]:.2f}) "
+                            f"{_kind.lower()} crease end "
+                            f"({pt[0]:.2f},{pt[1]:.2f}) "
                             f"is outside the paper")
     if len(arrow) >= 5:
         for label, pt in (("crease end", arrow[3]), ("crease end", arrow[4])):
@@ -270,7 +303,8 @@ def validate_source(src, paper_area=10000.0, outlines=None):
         paper_area = sum(poly_area(f.folded) for f in states[0].faces)
     for step, state in enumerate(states):
         outline = outlines[step] if outlines and step < len(outlines) else None
-        for p in validate_state(state.faces, paper_area, outline):
+        for p in validate_state(state.faces, paper_area, outline,
+                                state=state):
             problems.append(f"panel {step + 1}: {p}")
         if step < len(vm.history):
             nxt = states[step + 1].faces if step + 1 < len(states) else None

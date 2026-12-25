@@ -85,6 +85,16 @@ for name in MODELS:
     assert cp2.edges == cp.edges, name
     assert cp2.assignments == cp.assignments, name
     assert cp2.adjacency() == cp.adjacency(), name
+    # partial order and crease history round-trip exactly
+    assert restored.layer_relations == state.layer_relations, name
+    assert restored.creases == state.creases, name
+    # every folded hinge assignment comes from history, none from
+    # a total-order estimate (SPEC section 19)
+    sources = cp.diagnostics["assignment_sources"]
+    assert set(sources) <= {"history", "flat", "boundary"}, \
+        (name, set(sources))
+    assert cp.diagnostics["assignment_disagreements"] == [] \
+        or name == "kabuto", name
     print(f"{name}: faces={len(state.faces)} vertices={len(cp.vertices)} "
           f"edges={len(cp.edges)} "
           f"M={cp.assignments.count('M')} V={cp.assignments.count('V')} "
@@ -99,37 +109,27 @@ for name in MODELS:
         from_file = read_fold_state(path)
         assert len(from_file.faces) == len(state.faces), name
 
-# 曲がったヒンジの診断: こうはく最終状態（頭の中割り）だけにある
-assert state_to_crease_pattern(final_state("crane")) \
-    .diagnostics["bent_edges"] == []
-assert state_to_crease_pattern(final_state("kabuto")) \
-    .diagnostics["bent_edges"] == []
-assert len(state_to_crease_pattern(final_state("crane_kohaku"))
-           .diagnostics["bent_edges"]) == 8
+# 曲がったヒンジの診断: 鶴・兜・こうはく最終状態には無い
+# （こうはくの首行き先を正確な円上に直したため、頭の中割りでも
+# ヒンジは一致する。SPEC section 19）
+for name in MODELS:
+    assert state_to_crease_pattern(final_state(name)) \
+        .diagnostics["bent_edges"] == [], name
 
 # orilang 拡張を外しても foldedForm + faceOrders から復元できる
-# （こうはくは曲がったヒンジのため頂点座標だけでは面の変換が
-# 決まらず、明示的にエラーになる）
-for name in ("crane", "kabuto"):
+# （faceOrders は領域を持てないので、織り込みの組は面積の大きい
+# 向きだけが残る。正確な関係は拡張経由でのみ往復する）
+for name in MODELS:
     state = final_state(name)
     data = {k: v for k, v in state_to_fold(state).items()
             if not k.startswith("orilang:")}
     restored = fold_to_state(json.loads(json.dumps(data)))
     assert len(restored.faces) == len(state.faces), name
     print(f"{name}: foldedForm-only reconstruction OK")
-data = {k: v for k, v in state_to_fold(final_state("crane_kohaku")).items()
-        if not k.startswith("orilang:")}
-try:
-    fold_to_state(data)
-    raise AssertionError("kohaku foldedForm-only should fail (bent hinge)")
-except ValueError as e:
-    print("crane_kohaku: foldedForm-only correctly rejected:", e)
-
 # 山谷割り当てだけからの再構成: 変換は全体の剛体運動を除いて一致する。
 # 重なり順は隣接面の制約から決まる範囲まで（兜では全ての重なり組の
 # 順序は決まらない）ので、ここでは変換の一致だけを主張する。
-# こうはくは曲がったヒンジのため閉路で変換が食い違いエラーになる。
-for name in ("crane", "kabuto"):
+for name in MODELS:
     state = final_state(name)
     cp = state_to_crease_pattern(state)
     rebuilt = crease_pattern_to_state(cp)
@@ -149,12 +149,14 @@ for name in ("crane", "kabuto"):
         assert max(abs(a - b) for a, b in zip(want, got)) < 1e-6, name
     print(f"{name}: crease-pattern-only reconstruction OK "
           "(transforms match up to rigid motion)")
+# 風船は曲がったヒンジ（口角差し込み）があるため、山谷だけでは
+# 閉路で変換が食い違いエラーになる
 try:
     crease_pattern_to_state(
-        state_to_crease_pattern(final_state("crane_kohaku")))
-    raise AssertionError("kohaku CP-only should fail (bent hinge)")
+        state_to_crease_pattern(final_state("balloon")))
+    raise AssertionError("balloon CP-only should fail (bent hinge)")
 except ValueError as e:
-    print("crane_kohaku: CP-only correctly rejected:", e)
+    print("balloon: CP-only correctly rejected:", e)
 
 # 不正な FOLD フィクスチャは弾く
 bad_fixtures = [
@@ -179,4 +181,5 @@ for bad in bad_fixtures:
     except ValueError:
         pass
 print("invalid FOLD fixtures rejected:", len(bad_fixtures))
+
 print("test_fold_io: all OK")

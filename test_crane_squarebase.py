@@ -145,8 +145,29 @@ svg = render_svg(vm.history, cols=3, cell=240, rotate_deg=45,
 n_arrows = sum(len(e[2]) if isinstance(e[2], list) else (1 if e[2] else 0)
                for e in vm.history)
 n_turn = sum(1 for e in vm.history if e[0] == "TURN_OVER")
-assert svg.count("<polygon") == (sum(EXPECTED_FACES)
-                                 + sum(f-1 for f in EXPECTED_FACES)
+
+# visible pieces (partial order, SPEC section 19) partition each
+# panel footprint; SVG polygons = pieces + inset layer lines +
+# arrowheads (+ turn symbols where present)
+from layer_order import poly_area as _piece_area, visible_pieces
+_scale = (240 - 56) / 141.4213562373095
+_n_pieces = _n_insets = 0
+for _entry in vm.history:
+    _st = _entry[1]
+    _pieces = visible_pieces([l.poly for l in _st.layers],
+                             _st.relations)
+    _foot = union_area([l.poly for l in _st.layers])
+    assert abs(sum(_piece_area(pc) for _i, pc, _d, _b in _pieces)
+               - _foot) < 1e-6, (_entry[0], _foot)
+    _n_pieces += len(_pieces)
+    for _i, _pc, _d, _below in _pieces:
+        if _below:
+            _gx = sum(p[0] for p in _pc) / len(_pc)
+            _gy = sum(p[1] for p in _pc) / len(_pc)
+            if min(math.hypot(_gx - x, _gy - y)
+                   for x, y in _pc) * _scale > 7.0:
+                _n_insets += 1
+assert svg.count("<polygon") == (_n_pieces + _n_insets
                                  + n_arrows + n_turn), svg.count("<polygon")
 assert 'stroke-dasharray="6,4"' in svg  # valley creases dashed
 from crane_labels import panel_label

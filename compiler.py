@@ -294,8 +294,8 @@ class VM:
             "outside_reverse": self._outside_reverse, "undo": self._undo,
             "faces": lambda: len(self.state.faces) if self.state else 0,
             "crimp": self._crimp, "petal": self._petal,
-            "squash": self._squash, "sink": self._sink,
-            "rabbit_ear": self._rabbit_ear, "lift": self._lift, "squash_pocket": self._squash_pocket, "collapse_pocket": self._collapse_pocket, "precrease": self._precrease, "squash_to": self._squash_to, "split_line": self._split_line, "petal_fold": self._petal_fold, "kite_precrease": self._kite_precrease, "annotate_arrow": self._annotate_arrow, "fold_to_center": self._fold_to_center, "fold_lower_to_center": self._fold_lower_to_center, "reverse_point": self._reverse_point, "reverse_points": self._reverse_points, "show": self._show, "fold_flap": self._fold_flap, "tuck_into_pocket": self._tuck_into_pocket, "fold_points": self._fold_points, "reorient": self._reorient, "show_turn_over": self._show_turn_over, "mark_turn_over": self._mark_turn_over, "export_fold": self._export_fold, "check_creases": self._check_creases,
+            "squash": self._squash, "sink": self._sink, "sink_closed": self._sink_closed,
+            "rabbit_ear": self._rabbit_ear, "lift": self._lift, "squash_pocket": self._squash_pocket, "collapse_pocket": self._collapse_pocket, "precrease": self._precrease, "precrease_line": self._precrease_line, "collapse_waterbomb": self._collapse_waterbomb, "open_pocket_squash": self._open_pocket_squash, "squash_to": self._squash_to, "split_line": self._split_line, "petal_fold": self._petal_fold, "kite_precrease": self._kite_precrease, "annotate_arrow": self._annotate_arrow, "fold_to_center": self._fold_to_center, "fold_lower_to_center": self._fold_lower_to_center, "reverse_point": self._reverse_point, "reverse_points": self._reverse_points, "show": self._show, "fold_flap": self._fold_flap, "tuck_into_pocket": self._tuck_into_pocket, "fold_points": self._fold_points, "reorient": self._reorient, "show_turn_over": self._show_turn_over, "mark_turn_over": self._mark_turn_over, "export_fold": self._export_fold, "check_creases": self._check_creases,
         }
     # --- argument validation: errors name the builtin and the
     # expected type instead of leaking Python tracebacks ---
@@ -436,20 +436,44 @@ class VM:
     def _sink(self, tip, dst, mode="OPEN"):
         """沈め折り: push the point at tip inside the model to dst.
         OPEN sink: the point groups at tip reverse inside the stack
-        (crease across the point, tip hidden inside).  CLOSED sink
-        additionally requires the crease to meet existing creases on
-        both sides -- without a reference model that distinction
-        cannot be verified, so CLOSED raises instead of pretending.
-        The old sink() was one mountain fold to BOTTOM, which is
-        neither."""
+        (crease across the point, tip hidden inside; layers are
+        spread so they do not overlap and can be reopened).
+        CLOSED sink: sink_closed() -- the point is a closed point
+        (one interior sheet vertex, faces around it summing to
+        360 degrees), the sink crease connects to existing
+        vertices at both ends so the layers lock overlapped
+        between the pocket walls, and the outline loses exactly
+        the sunk cap.  The old sink() was one mountain fold to
+        BOTTOM, which is neither."""
         self._need_state("sink")
         if mode == "CLOSED":
-            raise ValueError("sink CLOSED: not yet defined strictly "
-                             "(needs a reference model); use OPEN or "
-                             "tuck_into_pocket with a named pocket")
+            self._sink_closed(tip, dst)
+            return
         if mode != "OPEN":
             raise ValueError(f"sink: mode must be OPEN or CLOSED, got {mode!r}")
         self._inside_reverse(tip, dst)
+    def _sink_closed(self, tip, dst):
+        """閉じた沈め折り: push the closed point at tip inside to
+        dst without opening the layers (preliminary-base sink:
+        closed corner to open corner along the crease joining the
+        side points).  The engine checks the closed point, the
+        crease connecting to existing vertices at both ends, the
+        equal-area pocket walls with the sunk bundle locked
+        between them in original order, and the outline losing
+        exactly the cap.  Diagram: push arrow from the tip, head
+        stopping at the sink crease (mountain dash-dot across the
+        point), dashed hidden line continuing to the sunk tip
+        inside -- an arrow all the way to dst would misread as
+        folding the point down on top."""
+        self._need_state("sink_closed")
+        tip, dst = (self._pt("sink_closed tip", tip),
+                    self._pt("sink_closed dst", dst))
+        self.state, info = self.state.sink_closed(tip, dst)
+        self._attach_arrow((tip, info["crease_mid"], "SINK",
+                            info["crease_a"], info["crease_b"], 1, dst,
+                            [(info["crease_a"], info["crease_b"])],
+                            "MOUNTAIN"))
+        self._record("SINK_CLOSED")
     def _rabbit_ear(self, a, b, tip, dst, layers="ALL"):
         """うさぎの耳折り: fold both edges a-tip and b-tip to the
         centre line (kite precreases), then fold the ear point at
@@ -485,12 +509,74 @@ class VM:
         self._attach_arrow((tuple(corner), tuple(base), "VALLEY"))
         self.state = self.state.collapse_pocket(tuple(apex), tuple(corner), tuple(base))
         self._record("SQUASH_POCKET")
-    def _precrease(self, src, dst, layers="ALL"):
-        """Fold to make a crease (paper bends), usually followed by undo()."""
-        self._attach_arrow((tuple(src), tuple(dst), "VALLEY"))
-        self.state = self.state.fold_p2p(tuple(src), tuple(dst), "VALLEY",
-                                         layers, "TOP", allow_bend=True)
+    def _precrease(self, src, dst, kind="VALLEY", layers="ALL"):
+        """Fold src to dst to make a crease, then unfold, as one
+        diagram step: the arrow and the crease (valley dashed /
+        mountain dash-dot, clipped to the paper) go on the
+        pre-operation panel, and the result panel is the same
+        shape with faces split along the crease.  The crease is
+        recorded in the state (original-sheet segment + kind), so
+        it survives unfolding -- the old precrease()+undo() lost
+        it, which made collapse_waterbomb inexpressible."""
+        self._need_state("precrease")
+        src, dst = self._pt("precrease src", src), self._pt("precrease dst", dst)
+        kind = self._kind("precrease", kind)
+        mid = ((src[0] + dst[0]) / 2, (src[1] + dst[1]) / 2)
+        d = (dst[0] - src[0], dst[1] - src[1])
+        seg = self.state.line_segment_on_paper(
+            (mid[0] - d[1], mid[1] + d[0]), (mid[0] + d[1], mid[1] - d[0]))
+        self._attach_arrow((src, dst, kind, seg[0], seg[1]))
+        self.state = self.state.precrease(src, dst, kind, layers)
         self._record("PRECREASE")
+    def _precrease_line(self, a, b, kind="VALLEY", layers="ALL"):
+        """Precrease along the explicit line a-b and unfold; the
+        crease segment drawn is a-b clipped to the paper.  No
+        arrow: the line itself is the instruction, so pair it
+        with annotate_arrow if a motion must be shown."""
+        self._need_state("precrease_line")
+        a, b = self._pt("precrease_line a", a), self._pt("precrease_line b", b)
+        kind = self._kind("precrease_line", kind)
+        seg = self.state.line_segment_on_paper(a, b)
+        self._attach_arrow((seg[0], seg[1], kind, seg[0], seg[1]))
+        self.state = self.state.precrease_line(a, b, kind, layers)
+        self._record("PRECREASE")
+    def _collapse_waterbomb(self, apex, left, right):
+        """Collapse the precreased square into the waterbomb base:
+        apex is the sheet centre, left/right the base corners.
+        Arrows show the far corners travelling to the base
+        corners; the crease drawn is the midline (its recorded
+        kind decides dashed vs dash-dot).  The engine checks the
+        recorded diagonal/midline precreases and their kinds, so
+        collapsing an unprecreased sheet raises."""
+        self._need_state("collapse_waterbomb")
+        apex = self._pt("collapse_waterbomb apex", apex)
+        left = self._pt("collapse_waterbomb left", left)
+        right = self._pt("collapse_waterbomb right", right)
+        self.state, info = self.state.collapse_waterbomb(
+            apex, left, right)
+        kind = info["midline_kind"]
+        self._attach_arrow((info["far_left"], left, kind,
+                            info["mid_left"], info["mid_right"]))
+        self._attach_arrow((info["far_right"], right, kind,
+                            info["mid_left"], info["mid_right"]))
+        self._record("COLLAPSE_WATERBOMB")
+    def _open_pocket_squash(self, apex, left, right, front_wall):
+        """Open the pocket triangle apex/left/right and squash it
+        into a square (boat hat -> square).  front_wall names the
+        front wall group (selector or "TOP_HALF"/"BOTTOM_HALF");
+        arrows show the base corners travelling together to the
+        square's bottom point, crease is the pocket axis."""
+        self._need_state("open_pocket_squash")
+        apex = self._pt("open_pocket_squash apex", apex)
+        left = self._pt("open_pocket_squash left", left)
+        right = self._pt("open_pocket_squash right", right)
+        self.state, info = self.state.open_pocket_squash(
+            apex, left, right, front_wall)
+        self._attach_arrow((left, info["bottom"], "VALLEY",
+                            apex, info["base_mid"]))
+        self._attach_arrow((right, info["bottom"], "VALLEY",
+                            apex, info["base_mid"]))
+        self._record("OPEN_POCKET_SQUASH")
     def _squash_to(self, a, b, c, d, e, f):
         self._attach_arrow((tuple(b), tuple(e), "VALLEY"))
         self.state = self.state.squash_to(
@@ -613,7 +699,7 @@ class VM:
         self.state = self.state.fold_selected(
             crease_a, crease_b, tuple(pairs[0][0]), kind, layers, place)
         self._record("FOLD_FLAP")
-    def _tuck_into_pocket(self, src, dst, crease_a, crease_b, layers, pocket):
+    def _tuck_into_pocket(self, src, dst, crease_a, crease_b, layers, pocket, kind="MOUNTAIN"):
         """Tuck src into the pocket named by the pocket selector,
         folding across crease_a-crease_b so src lands on dst hidden
         inside the model (kabuto step 7: back point into the band).
@@ -627,11 +713,16 @@ class VM:
         drawn -- an arrow all the way to the hidden tip, or a crease
         drawn across the band, would misread as folding on top."""
         src, dst = tuple(src), tuple(dst)
+        kind = self._kind("tuck_into_pocket", kind)
         self.state, info = self.state.tuck_into_pocket(
-            tuple(crease_a), tuple(crease_b), src, dst, layers, pocket)
+            tuple(crease_a), tuple(crease_b), src, dst, layers, pocket,
+            kind)
         segs = info["crease_segments"] or [(tuple(crease_a), tuple(crease_b))]
+        # arrow[8] is the crease kind: kabuto's point folds behind
+        # the band (mountain dash-dot, the default), the balloon's
+        # top flap folds down in front (valley dashed, passed in)
         self._attach_arrow((src, info["mouth"], "TUCK",
-                            segs[0][0], segs[0][1], 1, dst, segs))
+                            segs[0][0], segs[0][1], 1, dst, segs, kind))
         self._record("TUCK_INTO_POCKET")
 
     def _fold_points(self, pairs, kind="VALLEY", layers="ALL", place="AUTO"):
@@ -671,9 +762,9 @@ class VM:
     def _check_creases(self):
         """Maekawa/Kawasaki + layer-order checks on the current
         state; returns the list of problem strings (empty = clean).
-        A violation means the mountain/valley assignment derived
-        from the global layer order is locally inconsistent, or a
-        hinge is bent -- see crease_check.py semantics."""
+        Mountain/valley assignment comes from crease history, the
+        layer order is the region-wise partial order -- see
+        crease_check.py semantics (SPEC section 19)."""
         self._need_state("check_creases")
         from crease_check import check_state
         out = []
@@ -688,9 +779,17 @@ class VM:
         the following panel shows the result."""
         self._record("SHOW")
     def _undo(self):
-        # restore previous state (precrease and unfold)
+        # Restore the previous shape, but keep the creases made
+        # since: unfolding does not erase a crease.  The restored
+        # state's faces are split along the recorded crease lines
+        # (original-sheet lines) and the crease record is merged,
+        # so fold + undo leaves the same subdivision precrease()
+        # leaves.  (The old undo restored the crease-free state.)
         if len(self._states) < 2: raise RuntimeError("nothing to undo")
-        self._states.pop(); self.state = self._states[-1]
+        current = self.state
+        self._states.pop()
+        self.state = self._states[-1].with_creases_from(current)
+        self._states[-1] = self.state
         self._record("UNDO", push=False)
 
     def run(self):

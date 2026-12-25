@@ -1,5 +1,4 @@
-"""Balloon: validate examples/balloon.ori2 against outlines, and
-pin down the two missing primitives (collapse, tuck).
+"""Balloon: precrease + waterbomb collapse + mouth-corner tucks.
 
 Run: python3 test_balloon.py
 """
@@ -8,35 +7,53 @@ import pathlib
 from compiler import run_source
 from validate import validate_source
 
-TRI = [(0, 100), (100, 0), (100, 100)]
-DIAMOND = [(50, 50), (100, 50), (100, 100), (50, 100)]
-HEX = [(50, 75), (75, 100), (100, 100), (100, 75), (75, 50),
-       (50, 50)]
+SQUARE = [(0, 0), (100, 0), (100, 100), (0, 100)]
+TRI = [(0, 0), (100, 0), (50, 50)]
+PENT_BACK = [(25, 25), (50, 50), (75, 25), (100, 0), (50, 0)]
+DIAMOND = [(25, 25), (50, 50), (75, 25), (50, 0)]
+PENT_SIDE = [(37.5, 37.5), (50, 50), (75, 25), (62.5, 12.5),
+             (50, 0), (37.5, 12.5)]
+HEX = [(37.5, 37.5), (50, 50), (62.5, 37.5), (62.5, 12.5),
+       (50, 0), (37.5, 12.5)]
 
 OUTLINES = [
-    [(0, 0), (100, 0), (100, 100), (0, 100)],  # 1 square
-    TRI,      # 2 waterbomb triangle (flat state)
-    TRI,      # 3 front left corner up (back triangle remains)
-    TRI,      # 4 front corners up, turn-over symbol
-    TRI,      # 5 turned over
-    [(50, 50), (100, 0), (100, 100), (50, 100)],
-    # 6 back left corner up: left base corner cut off
-    DIAMOND,  # 7 diamond, front left side corner arrow
-    DIAMOND,  # 8 front right side corner arrow
-    DIAMOND,  # 9 tuck left top flap arrow
-    DIAMOND,  # 10 tuck right top flap arrow
-    DIAMOND,  # 11 front done, turn-over symbol
-    DIAMOND,  # 12 turned over, back left side corner arrow
-    [(50, 75), (75, 100), (100, 100), (100, 50), (50, 50)],
-    # 13 back left side in: left corner cut off
-    HEX,      # 14 back right side in: hexagon, tuck arrow
-    HEX,      # 15 tuck right arrow
-    HEX,      # 16 flat hexagon done
+    SQUARE,    # 1 crease diagonal arrow
+    SQUARE,    # 2 crease other diagonal arrow
+    SQUARE,    # 3 crease midline arrow
+    SQUARE,    # 4 collapse arrows (precreased sheet)
+    TRI,       # 5 waterbomb base, front left corner arrow
+    TRI,       # 6 front right corner arrow
+    TRI,       # 7 front corners up, turn-over symbol
+    TRI,       # 8 turned over, back left corner arrow
+    PENT_BACK,  # 9 back left up, back right corner arrow
+    DIAMOND,   # 10 diamond, front left side corner arrow
+    DIAMOND,   # 11 front right side corner arrow
+    DIAMOND,   # 12 tuck left top flap arrow
+    DIAMOND,   # 13 tuck right top flap arrow
+    DIAMOND,   # 14 front done, turn-over symbol
+    DIAMOND,   # 15 turned over, back left side corner arrow
+    PENT_SIDE,  # 16 back left side in, right side arrow
+    HEX,       # 17 hexagon, tuck left arrow
+    HEX,       # 18 tuck right arrow
+    HEX,       # 19 flat hexagon done
 ]
+
+
+def expect_error(src, needle, why):
+    try:
+        run_source(src)
+    except Exception as e:
+        assert needle in str(e), (why, e)
+        print(f"rejected: {why} -> {e}")
+        return
+    raise SystemExit(f"accepted invalid balloon fixture: {why}")
 
 
 def main():
     src = pathlib.Path("examples/balloon.ori2").read_text()
+    assert "UNDER_TOP" not in src, "magic stack depth is back"
+    assert sum(l.startswith("tuck_into_pocket") for l in src.splitlines()) == 4
+    assert "collapse_waterbomb" in src
     problems = validate_source(src, outlines=OUTLINES)
     if problems:
         print("balloon INVALID:")
@@ -44,35 +61,69 @@ def main():
             print(" -", p)
         raise SystemExit(1)
     print(f"balloon OK: {len(OUTLINES)} panels, outlines match, "
-          "area conserved (tucks use UNDER_TOP4 workaround)")
+          "precrease + waterbomb collapse + mouth-corner tucks")
 
-    # Gap 1: no waterbomb collapse / crease retention.
-    for bad in ("collapse_waterbomb();",):  # paper_rect now exists (boat)
-        try:
-            run_source("paper(100);\n" + bad)
-        except Exception as e:
-            print(f"gap confirmed: {bad} -> {e}")
-        else:
-            raise SystemExit(f"expected {bad} to fail")
+    # Tuck arrow: head stops at the mouth-edge midpoint, hidden
+    # dashed line runs along the mouth edge to the centre corner.
+    vm = run_source(src)
+    tuck_arrow = vm.history[11][2][0]
+    assert tuck_arrow[2] == "TUCK", tuck_arrow
+    assert tuck_arrow[0] == (50.0, 50.0), tuck_arrow
+    assert tuck_arrow[1] == (43.75, 31.25), tuck_arrow
+    assert tuck_arrow[6] == (50.0, 25.0), tuck_arrow
+    print("tuck arrow OK: head at mouth edge, tip hidden at centre")
 
-    # Gap 2: tuck_into_pocket rejects the balloon pocket (tip
-    # lands at the centre, on the pocket mouth corner).
+    # Collapse without precreases must fail: the crease pattern
+    # is checked, not trusted.
+    expect_error(
+        "paper(100, BACK); collapse_waterbomb((50,50),(0,0),(100,0));",
+        "precreased", "collapse without precrease")
+    expect_error(
+        "paper(100, BACK);"
+        "precrease((0,0),(100,100),VALLEY);"
+        "precrease((100,0),(0,100),VALLEY);"
+        "collapse_waterbomb((50,50),(0,0),(100,0));",
+        "midline", "collapse without midline precrease")
+    expect_error(
+        "paper(100, BACK);"
+        "precrease((0,0),(100,100),VALLEY);"
+        "precrease((100,0),(0,100),VALLEY);"
+        "precrease((0,100),(0,0),VALLEY);"
+        "collapse_waterbomb((50,50),(0,0),(100,0));",
+        "opposite kinds", "diagonals and midline same kind")
+    expect_error(
+        "paper(100, BACK); precrease((150,150),(0,0),VALLEY);",
+        "not on the paper", "precrease from empty space")
+
+    # Fold + undo keeps the crease: the traditional explicit
+    # fold/unfold sequence collapses just like precrease() does.
+    vm = run_source(
+        "paper(100, BACK);"
+        "fold_p2p((0,0),(100,100),VALLEY); undo();"
+        "fold_p2p((100,0),(0,100),VALLEY); undo();"
+        "fold_p2p((0,100),(0,0),MOUNTAIN); undo();"
+        "collapse_waterbomb((50,50),(0,0),(100,0));")
+    assert len(vm.state.faces) == 6, len(vm.state.faces)
+    print("undo keeps creases OK: fold/unfold x3 then collapse")
+
+    # Mouth-corner tuck rejects a wrong pocket and a dst that is
+    # not the pocket corner.
     lines = [l for l in src.splitlines()
              if l.strip() and not l.strip().startswith("#")]
-    prefix = "\n".join(lines[:8]) + "\n"  # up to side corners in
-    tuck = ('tuck_into_pocket((100,100),(75,75),(75,100),'
-            '(87.5,87.5),"AT(90,95):TOP1","AT(65,85):TOP1");\n')
-    try:
-        run_source(prefix + tuck)
-    except Exception as e:
-        print(f"gap confirmed: tuck_into_pocket -> {e}")
-    else:
-        raise SystemExit("expected tuck_into_pocket to fail")
+    prefix = "\n".join(lines[:12]) + "\n"  # up to side corners in
+    expect_error(
+        prefix + "tuck_into_pocket((50,50),(50,25),(37.5,37.5),"
+        "(50,37.5), front_at((45,45),1), front_at((58,25),4));",
+        "no pocket mouth", "tuck into the wrong side pocket")
+    expect_error(
+        prefix + "tuck_into_pocket((50,50),(50,30),(37.5,40),"
+        "(50,40), front_at((45,45),1), front_at((42,25),4));",
+        "not a corner of the pocket", "tuck tip stops short of corner")
 
-    # Gap 3: side fold with TOP1 passes the plain validator but
-    # leaves the inside layer sticking out; outlines reject it.
-    wrong = src.replace('"AT(55,95):TOP2"', '"AT(55,95):TOP1"')
-    wrong = wrong.replace('"AT(95,55):TOP2"', '"AT(95,55):TOP1"')
+    # Side fold with only the top layer passes the plain
+    # validator but leaves inside layers sticking out; the
+    # expected hexagon outline rejects it.
+    wrong = src.replace(",4)", ",1)")
     plain = validate_source(wrong)
     outlined = validate_source(wrong, outlines=OUTLINES)
     print(f"TOP1 side fold: plain validator problems={plain}, "

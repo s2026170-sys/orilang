@@ -1,6 +1,6 @@
-"""前川・川崎定理と層順序（推移律・ポケット）のチェック。
+"""前川・川崎定理と層順序（部分順序・ポケット）のチェック。
 
-SPEC §4-5〜8 の形式化。何を検査しているかの意味論を先に明記する。
+SPEC §19 の形式化。何を検査しているかの意味論を先に明記する。
 
 前川・川崎（check_maekawa_kawasaki）
 ------------------------------------
@@ -18,50 +18,49 @@ SPEC §4-5〜8 の形式化。何を検査しているかの意味論を先に�
 
 折り途中の状態から取り出した CP にそのまま適用してよいか:
 その状態自体が「その CP の山谷どおりに平らに畳まれた状態」で
-ある限り、定理は必要条件として成り立つはずである。成り立たない
-場合は、(a) 山谷割り当てが誤っている（fold_io は全順序から
-割り当てるため、隠れた折り目で局所的な上下と食い違うと誤る）、
-(b) 曲がったヒンジ・非剛体な変形がある、のどちらかを示す。
-実際に鶴の最終状態は前川定理に6頂点で違反する（川崎は全て
-満たす）。これは reverse_points の層再配置が全順序を局所的に
-壊すためで、モデル自体が折れないという意味ではない。
-逆に、定理を満たすことは平らに畳めることの十分条件ではない
-（層順序の存在は別問題。下記）。
+ある限り、定理は必要条件として成り立つはずである。山谷割り当て
+は fold_io が折り目履歴（操作ごとに記録、シート表基準）から取り、
+記録の無い辺だけヒンジ近傍の局所関係から導く（§19）。成り立た
+ない場合は、(a) 履歴・関係のどちらかが局所的に誤っている、
+(b) 曲がったヒンジ（共有辺の像が一致しない辺）があり、その
+頂点では定理の前提（平らに畳まれた剛体面）が崩れている、
+(c) そもそもその頂点は平らに畳める展開図の内部頂点ではない、
+のいずれかを示す。鶴・こうはくの最終状態は履歴と部分順序で
+前川・川崎ともクリーンになる（旧・全順序割り当てでは鶴6頂点、
+こうはく14頂点＋川崎8で違反していた）。風船・舟の途中状態に
+残る違反は曲がったヒンジに接する頂点のもので、数値をテストに
+固定してある。逆に、定理を満たすことは平らに畳めることの十分
+条件ではない（層順序の存在は別問題。下記）。
 
-層順序の推移律（check_layer_transitivity / overlap 関係）
+層順序（check_layer_relations / check_layer_transitivity）
 ----------------------------------------------------------
-物理的な重なり順は点ごとの関係 λ であり、面同士の上下は
-重なる領域ごとに決まる。ここでは面の組に対する上下関係
-(上の面, 下の面) の集合を受け取り、推移律と矛盾する閉路
-（A>B>C>A）を検出する。FaceState の全順序から作った関係は
-構成上つねに無閉路なので、意味があるのは外部から与えた関係
-（FOLD の faceOrders、山谷割り当てから導いた隣接面の上下、
-手書きの制約）を検査する場合である。
+物理的な重なり順は点ごとの関係 λ であり、面同士の上下は重なる
+領域ごとに決まる（織り込み: A が領域 X で B の上、領域 Y で B の
+下、が許される）。FaceState.layer_relations はその領域つき関係
+の集合で、禁止されるのは「同じ点で閉路になる」ことだけである:
+同じ領域で A>B>C>A、あるいは重なる領域で A>B と B>A。
+check_layer_relations はそれを検査する（関係の構築時に
+FaceState も検査して弾く）。check_layer_transitivity は領域を
+持たない外部の上下関係（FOLD の faceOrders の組など）に対する
+従来の閉路検査で、織り込みを含む関係にそのまま適用しては
+ならない（領域が違えば両向きが正しい）。
 
 ポケット内外（check_pocket_hinge_crossing）
 ------------------------------------------
 SPEC §4-5「袋の中の面は袋の外の面より上には来られない」の
-形式化の試み。ポケットは、折り目（ヒンジ）でつながり同じ側に
-重なった2面（前壁・後壁）で定義する。2壁の重なり領域が袋の
-内側の footprint、ヒンジ辺が袋の閉じた側、残りの境界が口である。
-このとき次は物理的に不可能である:
-
-  全順序で2壁の間にある面 X が、ヒンジ辺の内点を含む
-  （X の内部がヒンジ辺を横切る）。
-
-なぜなら X はヒンジの両側に広がり、2壁をつなぐ折り返し部分を
+形式化。ポケットは、折り目（ヒンジ）でつながり同じ側に重なった
+2面（前壁・後壁）で定義する。ヒンジ近傍の点における局所的な
+重なり順（layer_relations）で2壁の間にある面 X が、ヒンジ辺の
+内点を含む（X の内部がヒンジ辺を横切る）ことは物理的に不可能
+である。X はヒンジの両側に広がり、2壁をつなぐ折り返し部分を
 貫通しなければならないからである。袋の中の面は口からしか
 出入りできない。逆に口を横切ることは許される（差し込んだ先端が
-口から出ている状態など）ので検査しない。
+口から出ている状態など）ので検査しない。2壁の両方より上（下）
+にある面がヒンジ辺の延長を横切ることは違反ではない。
 
-限界: (1) 全順序を前提にする。全順序自体が局所的に誤っている
-状態（鶴の最終状態など）では大量に違反が出るが、それは
-「全順序が物理的な層順序として使えない」ことの検出であり、
-モデルの誤りとは限らない。(2) 2壁が重なる領域の外で X が
-前壁の上に来るかどうかは、全順序では自動的に決まってしまい
-検査にならない。点ごとの λ を持つ表現に移行しない限り、
-ポケット内外の完全な形式化はできない。(3) 曲がったヒンジ
-（共有辺の像が一致しない辺）は対象外として数え、報告する。
+限界: 曲がったヒンジ（共有辺の像が一致しない辺）は対象外として
+数え、報告する。関係が不完全な状態（CP だけから再構成した状態
+など）では、局所順序はリスト順のタイブレークを含む。
 """
 from __future__ import annotations
 
@@ -69,7 +68,10 @@ import math
 from dataclasses import dataclass, field
 
 from engine2 import FaceState, apply
-from fold_io import CreasePattern, overlap_area, state_to_crease_pattern
+from fold_io import CreasePattern, state_to_crease_pattern
+from layer_order import (centroid as _centroid, find_layer_cycle,
+                         intersection as _intersection,
+                         validate_relations)
 
 
 @dataclass
@@ -159,7 +161,12 @@ def check_crease_pattern_structure(cp: CreasePattern) -> list[Violation]:
             violations.append(Violation(
                 "structure",
                 f"edge {ei} has two faces but assignment 'B'", edge=ei))
-    if cp.sheet_size:
+    sheet_area = None
+    if cp.sheet_width and cp.sheet_height:
+        sheet_area = cp.sheet_width * cp.sheet_height
+    elif cp.sheet_size:
+        sheet_area = cp.sheet_size ** 2
+    if sheet_area:
         total = sum(abs(sum(
             cp.face_polygon(fi)[i][0]
             * cp.face_polygon(fi)[(i + 1) % len(cp.faces[fi])][1]
@@ -167,11 +174,11 @@ def check_crease_pattern_structure(cp: CreasePattern) -> list[Violation]:
             * cp.face_polygon(fi)[i][1]
             for i in range(len(cp.faces[fi])))) / 2
             for fi in range(len(cp.faces)))
-        if abs(total - cp.sheet_size ** 2) > 1e-6:
+        if abs(total - sheet_area) > 1e-6:
             violations.append(Violation(
                 "structure",
                 f"face area total {total} != sheet area "
-                f"{cp.sheet_size ** 2}"))
+                f"{sheet_area}"))
     return violations
 
 
@@ -231,15 +238,30 @@ def check_layer_transitivity(above_pairs, n_faces: int | None = None
 
 
 def overlap_above_pairs(state: FaceState):
-    """折り位置で重なる面の組について (上の面, 下の面, 重なり面積)。"""
-    folded = [f.folded for f in state.faces]
-    out = []
-    for i in range(len(state.faces)):
-        for j in range(i + 1, len(state.faces)):
-            area = overlap_area(folded[i], folded[j])
-            if area > 1e-7:
-                out.append((j, i, area))   # faces は下→上順
-    return out
+    """領域つき上下関係を (上の面, 下の面, 領域面積) の列で返す。
+
+    同じ組が領域によって両向きに現れることがある（織り込み）。
+    領域を持たない組の集合として閉路検査に使ってはならない。"""
+    return [(r.above, r.below, r.area) for r in state.layer_relations]
+
+
+def check_layer_relations(state: FaceState) -> list[Violation]:
+    """部分順序の検査: 同じ点での閉路・重なる領域での矛盾。
+
+    織り込み（領域が違えば上下逆転）は違反ではない。"""
+    polys = [f.folded for f in state.faces]
+    try:
+        validate_relations(polys, state.layer_relations)
+    except ValueError as e:
+        return [Violation("layer_cycle", str(e))]
+    cycle = find_layer_cycle(polys, state.layer_relations)
+    if cycle:
+        return [Violation(
+            "layer_cycle",
+            "layer relations cycle at a point: "
+            + " > ".join(str(c) for c in cycle),
+            faces=tuple(cycle), data={"cycle": cycle})]
+    return []
 
 
 # ---------------------------------------------------------- ポケット
@@ -289,55 +311,82 @@ def _dist_to_boundary(pt, poly) -> float:
 def check_pocket_hinge_crossing(state: FaceState) -> list[Violation]:
     """袋の中の面がヒンジを横切っていないか検査する（冒頭参照）。
 
-    折り目でつながる2壁の間（全順序）にあり、ヒンジ辺の内点を
-    内部に含む面を違反とする。曲がったヒンジは対象外。"""
+    ヒンジ近傍の局所順序で2壁の間にある面が、ヒンジ辺の内点を
+    内部に含む場合を違反とする。曲がったヒンジは対象外。"""
     cp = state_to_crease_pattern(state)
     folded = [f.folded for f in state.faces]
     violations = []
     for ei, (f, g) in enumerate(cp.edges_faces):
         if cp.assignments[ei] not in ("M", "V") or f is None or g is None:
             continue
-        lo, hi = min(f, g), max(f, g)
-        if hi - lo < 2:
-            continue
         u, v = cp.edges[ei]
-        p = apply(state.faces[lo].mat, cp.vertices[u])
-        q = apply(state.faces[lo].mat, cp.vertices[v])
-        p2 = apply(state.faces[hi].mat, cp.vertices[u])
-        q2 = apply(state.faces[hi].mat, cp.vertices[v])
+        p = apply(state.faces[f].mat, cp.vertices[u])
+        q = apply(state.faces[f].mat, cp.vertices[v])
+        p2 = apply(state.faces[g].mat, cp.vertices[u])
+        q2 = apply(state.faces[g].mat, cp.vertices[v])
         gap = min(max(math.dist(p, p2), math.dist(q, q2)),
                   max(math.dist(p, q2), math.dist(q, p2)))
         if gap > 1e-6:
             continue                      # 曲がったヒンジは対象外
+        overlap = _intersection(folded[f], folded[g])
+        if not overlap:
+            continue
+        cen = _centroid(overlap)
+        mid = ((p[0] + q[0]) / 2, (p[1] + q[1]) / 2)
+        between = []
+        for eps in (0.01, 0.001, 0.1):
+            pt = (mid[0] + eps * (cen[0] - mid[0]),
+                  mid[1] + eps * (cen[1] - mid[1]))
+            try:
+                stack = state.stack_at(pt)
+            except ValueError:
+                stack = []
+            if f in stack and g in stack:
+                lo, hi = sorted((stack.index(f), stack.index(g)))
+                between = stack[lo + 1:hi]
+                break
         length = math.dist(p, q)
-        for x in range(lo + 1, hi):
+        for x in between:
             seg = _clip_segment_convex(p, q, folded[x])
             if seg is None or (seg[1] - seg[0]) * length < 1e-7:
                 continue
             tm = (seg[0] + seg[1]) / 2
-            mid = (p[0] + tm * (q[0] - p[0]), p[1] + tm * (q[1] - p[1]))
-            if _dist_to_boundary(mid, folded[x]) < 1e-7:
+            hmid = (p[0] + tm * (q[0] - p[0]),
+                    p[1] + tm * (q[1] - p[1]))
+            if _dist_to_boundary(hmid, folded[x]) < 1e-7:
                 continue                  # X の境界がヒンジに沿うだけ
-            if (FaceState._contains(folded[lo], mid)
-                    and FaceState._contains(folded[hi], mid)):
+            if (FaceState._contains(folded[f], hmid)
+                    and FaceState._contains(folded[g], hmid)):
                 violations.append(Violation(
                     "pocket_hinge_crossing",
-                    f"face {x} lies between pocket walls {lo}/{hi} "
-                    f"in layer order but crosses their hinge "
+                    f"face {x} lies between pocket walls {f}/{g} "
+                    f"in the local layer order at their hinge "
                     f"(edge {ei}, {cp.assignments[ei]}): a face inside "
                     "a pocket can only exit through the mouth, "
                     "not through the hinge",
-                    edge=ei, faces=(lo, x, hi)))
+                    edge=ei, faces=(f, x, g)))
     return violations
 
-
 def check_state(state: FaceState) -> dict[str, list[Violation]]:
-    """状態に対する全検査: CP の定理 + 層順序 + ポケット。"""
+    """状態に対する全検査: CP の定理 + 部分順序 + ポケット。
+
+    曲がったヒンジと、履歴記録と局所関係の食い違いは違反では
+    なく診断として別キーに入れる（定理違反の理由付けに使う）。"""
     cp = state_to_crease_pattern(state)
     return {
         "crease_pattern": check_crease_pattern(cp),
-        "layer_transitivity": check_layer_transitivity(
-            [(a, b) for a, b, _ in overlap_above_pairs(state)],
-            n_faces=len(state.faces)),
+        "layer_relations": check_layer_relations(state),
         "pocket_hinge_crossing": check_pocket_hinge_crossing(state),
+        "bent_hinges": [Violation(
+            "bent_hinge",
+            f"edge {b['edge']} between faces {b['faces']}: shared "
+            f"edge images are {b['gap']:.3g} apart (not a flat hinge)",
+            faces=tuple(b["faces"]), data=b)
+            for b in cp.diagnostics["bent_edges"]],
+        "assignment_disagreements": [Violation(
+            "assignment_disagreement",
+            f"edge {d['edge']} between faces {d['faces']}: history "
+            f"record {d['record']} vs local relation {d['relation']}",
+            faces=tuple(d["faces"]), data=d)
+            for d in cp.diagnostics["assignment_disagreements"]],
     }

@@ -34,7 +34,8 @@ print("error quality OK: line numbers, types, suggestions, no clamping")
 expect_error("paper(100); squash((100,100),(50,50));", "collapse_pocket")
 expect_error("paper(100); petal((0,50),(50,0),(0,0),(50,50),ALL,ALL,ALL);",
              "petal_fold")
-expect_error("paper(100); sink((0,0),(50,50),\"CLOSED\");", "not yet defined")
+expect_error("paper(100); sink((0,0),(50,50),\"CLOSED\");",
+             "not a closed point")
 print("approximate macros removed with directions")
 
 # --- strict inside / outside reverse: same crease, opposite layers ---

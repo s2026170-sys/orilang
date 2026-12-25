@@ -1,8 +1,9 @@
 """展開図（CP）と FOLD 形式の入出力。
 
-FaceState（面グラフ: orig 多角形 + アフィン変換、faces は下→上の
-全順序）から展開図を取り出し、FOLD 形式（JSON）で読み書きし、
-読み戻して面グラフを復元する。既存エンジンには手を入れない。
+FaceState（面グラフ: orig 多角形 + アフィン変換 + 領域ごとの
+部分順序 layer_relations + 山谷履歴 creases、SPEC §19）から
+展開図を取り出し、FOLD 形式（JSON）で読み書きし、読み戻して
+面グラフを復元する。
 
 展開図の作り方
 --------------
@@ -12,43 +13,55 @@ FaceState（面グラフ: orig 多角形 + アフィン変換、faces は下→�
   3面以上に属する辺は orig 面が重なっているのでエラー。
 - 面: orig 多角形（分割頂点を挿入し、反時計回りに正規化）。
 - 山谷の割り当て（紙の表 = FRONT を見た向き）:
-  共有辺の両面が折り位置で辺の反対側にある -> "F"（開いた折り目 /
-  人工的な面分割）。同じ側に重なっている -> 折り目であり、
-  上の面の見えている側が BACK なら "V"（谷: 表同士が向き合う）、
-  FRONT なら "M"（山: 裏同士が向き合う）。
-  この判定は FaceState の全順序（グローバルな重なり順）に依存する。
-  他の層に隠れた折り目では、エンジンの全順序がその辺の近傍での
-  局所的な上下と一致しないことがある（collapse_pocket /
-  reverse_points の層グループ再配置で実際に起きる）。その場合
-  割り当ては誤りうるが、crease_check の前川定理チェックが
-  その不整合を検出できる。近似であることをここに明記する
-  （SPEC §6-3）。履歴（どの折り目をどちらに折ったか）は
-  FaceState に残っていないため、状態だけからは原理的に
-  復元できない情報である。
+  共有辺の両面が折り位置で辺の反対側にあり、共有辺の像が
+  一致する -> "F"（開いた折り目 / 人工的な面分割。折り目記録が
+  あっても現在開いている辺は F）。
+  同じ側に重なっている、または共有辺の像がずれる（曲がった
+  ヒンジ）-> 折り目であり、割り当ては履歴記録
+  （FaceState.creases、シート表基準で操作ごとに記録）から取る。
+  記録が無い辺だけ、ヒンジ近傍の局所的な上下関係
+  （layer_relations: 上の面の見えている側が BACK なら谷、
+  FRONT なら山）から導く。どちらも無い場合（履歴も関係も無い
+  手作り状態）だけ下→上リスト順に頼る。割り当ての出所は
+  diagnostics["assignment_sources"] に辺ごとに残し、記録と
+  局所関係が食い違う辺は diagnostics["assignment_disagreements"]
+  に残す（記録を採用する）。旧実装は全順序から割り当てていた
+  ため、隠れた折り目で局所的な上下と食い違うと誤り、鶴の最終
+  状態で前川定理に6頂点違反した（§14）。履歴と部分順序で
+  その誤りは消える（§19）。
 
 FOLD 形式（仕様 1.2、https://edemaine.github.io/fold/doc/spec.html）
 ------------------------------------------------------------------
 キーフレーム = 展開図（frame_classes: ["creasePattern"]）:
   vertices_coords / edges_vertices / edges_assignment (M/V/B/F) /
   edges_foldAngle (V=+180, M=-180, F/B=0) / edges_faces /
-  faces_vertices / faces_edges / faceOrders（折り位置で重なる面の組。
-  [f, g, s]: s=+1 は f が g の法線方向側にある、という仕様の符号）。
+  faces_vertices / faces_edges / faceOrders（部分順序の関係から
+  作る: 重なる領域で上にある面の組。[f, g, s]: s=+1 は f が g の
+  法線方向側にある、という仕様の符号。標準の faceOrders は領域を
+  持てないので、同じ組が領域によって上下逆転する織り込みでは
+  面積の大きい向きだけを書き、領域つきの完全な関係は
+  orilang:layer_relations 拡張に書く）。
 file_frames[0] = 折り位置（frame_classes: ["foldedForm"]、
   vertices_coords だけ差し替え、他は frame_inherit で継承）。
   頂点の折り位置は、その頂点を含む面の像の平均。曲がったヒンジ
   （共有辺の像が一致しない辺）では面ごとに像がずれるため、
   ずれの大きさを orilang:bent_vertices に記録する。
 カスタム拡張（仕様のカスタムプロパティ規則どおりコロン付き）:
-  orilang:sheet_size / orilang:layer_order（下→上の面番号）/
+  orilang:sheet_size / orilang:sheet_width / orilang:sheet_height /
+  orilang:layer_order（下→上リスト順の面番号。部分順序の
+  「ビュー」であって層順序そのものではない）/
+  orilang:layer_relations（[上の面, 下の面, 領域多角形] の列）/
+  orilang:creases（山谷履歴 [ax, ay, bx, by, kind]、シート表基準）/
   orilang:face_transforms（面ごとの orig->折り位置アフィン変換）。
-  これがあると FaceState を厳密に復元できる。無くても、
-  foldedForm フレームから変換を、faceOrders から重なり順を
-  復元でき、それも無ければ展開図の山谷割り当てだけから
-  面グラフを平らに畳んで再構成する（crease_pattern_to_state）。
-  ただし山谷だけからの再構成は、割り当てが平らに畳める場合に
-  限る（閉路で変換が食い違えばエラー）し、重なり順は
-  折り目に隣接する面同士の制約から決まる範囲までしか
-  復元できない（重なっていない面同士の順序は不定）。
+  これがあると FaceState を厳密に復元できる（関係の閉路・矛盾は
+  復元時に検査して弾く）。無くても、foldedForm フレームから
+  変換を、faceOrders から関係（領域は重なり多角形）を復元でき、
+  それも無ければ展開図の山谷割り当てだけから面グラフを平らに
+  畳んで再構成する（crease_pattern_to_state）。ただし山谷だけ
+  からの再構成は、割り当てが平らに畳める場合に限る（閉路で
+  変換が食い違えばエラー）し、関係は折り目に隣接する面同士の
+  制約から決まる範囲までしか復元できない（重なっていない面
+  同士の順序は不定で、リスト順がタイブレークになる）。
 """
 from __future__ import annotations
 
@@ -56,7 +69,11 @@ import json
 import math
 from dataclasses import dataclass, field
 
-from engine2 import Face, FaceState, apply, compose, reflect_mat
+from engine2 import (Face, FaceState, apply, compose,
+                     latest_crease_kind, reflect_mat)
+from layer_order import (LayerRelation, above_at, centroid as
+                         _rel_centroid, intersection as
+                         _rel_intersection)
 
 Pt = tuple[float, float]
 TOL = 1e-7
@@ -70,6 +87,8 @@ class CreasePattern:
     assignments: list[str]           # "M" / "V" / "B" / "F" / "U"
     faces: list[list[int]]           # faces_vertices
     sheet_size: float | None = None
+    sheet_width: float | None = None
+    sheet_height: float | None = None
     diagnostics: dict = field(default_factory=dict)
 
     @property
@@ -209,7 +228,10 @@ def state_to_crease_pattern(state: FaceState) -> CreasePattern:
 
     edges: list[tuple[int, int]] = []
     assignments: list[str] = []
+    sources: list[str] = []
     bent_edges: list[dict] = []
+    disagreements: list[dict] = []
+    folded = [f.folded for f in state.faces]
     for (ia, ib), fl in sorted(edge_faces.items()):
         if len(fl) > 2:
             raise ValueError(
@@ -218,46 +240,81 @@ def state_to_crease_pattern(state: FaceState) -> CreasePattern:
         edges.append((ia, ib))
         if len(fl) == 1:
             assignments.append("B")
+            sources.append("boundary")
             continue
-        lo, hi = min(fl), max(fl)        # state の下→上順
-        flo, fhi = state.faces[lo], state.faces[hi]
+        f_idx, g_idx = fl
+        ff, fg = state.faces[f_idx], state.faces[g_idx]
         a, b = vertices[ia], vertices[ib]
-        # 折り位置で両面が共有辺のどちら側にあるか
-        p, q = apply(flo.mat, a), apply(flo.mat, b)
+        p, q = apply(ff.mat, a), apply(ff.mat, b)
+        p2, q2 = apply(fg.mat, a), apply(fg.mat, b)
+        gap = min(max(math.dist(p, p2), math.dist(q, q2)),
+                  max(math.dist(p, q2), math.dist(q, p2)))
+        if gap > 1e-6:
+            bent_edges.append({"edge": [ia, ib],
+                               "faces": [f_idx, g_idx], "gap": gap})
 
         def side(pt):
             return (q[0] - p[0]) * (pt[1] - p[1]) \
                  - (q[1] - p[1]) * (pt[0] - p[0])
 
-        s_lo = side(_centroid(flo.folded))
-        s_hi = side(_centroid(fhi.folded))
-        if abs(s_lo) < 1e-12 or abs(s_hi) < 1e-12:
+        s_f = side(_centroid(folded[f_idx]))
+        s_g = side(_centroid(folded[g_idx]))
+        if abs(s_f) < 1e-12 or abs(s_g) < 1e-12:
             raise ValueError(f"face centroid on shared edge {a}-{b}")
-        if s_lo * s_hi < 0:
-            if flo.side != fhi.side:
+        record = latest_crease_kind((a, b), state.creases)
+        if s_f * s_g < 0 and gap <= 1e-6:
+            # flat hinge: opened crease or artificial subdivision,
+            # whatever the history record says
+            if ff.side != fg.side:
                 raise ValueError(
                     f"flat edge {a}-{b} joins faces of opposite side "
-                    f"({flo.side}/{fhi.side}): inconsistent state")
+                    f"({ff.side}/{fg.side}): inconsistent state")
             assignments.append("F")
+            sources.append("flat")
+            continue
+        # folded (or bent) hinge: history first, then the local
+        # relation at the hinge, then -- only for a state with
+        # neither -- the list view
+        relation_kind = None
+        overlap = _rel_intersection(folded[f_idx], folded[g_idx])
+        if overlap:
+            # sample just inside the overlap from the hinge
+            # midpoint: the direction at the overlap centroid can
+            # differ (weaving), the hinge assignment is local
+            cen = _rel_centroid(overlap)
+            mid = ((p[0] + q[0]) / 2, (p[1] + q[1]) / 2)
+            pt = (mid[0] + 0.01 * (cen[0] - mid[0]),
+                  mid[1] + 0.01 * (cen[1] - mid[1]))
+            above = above_at(state.layer_relations, f_idx, g_idx, pt)
+            if above is not None:
+                upper = f_idx if above else g_idx
+                relation_kind = ("V" if state.faces[upper].side
+                                 == "BACK" else "M")
+        if record is not None:
+            assignments.append("V" if record == "VALLEY" else "M")
+            sources.append("history")
+            if (relation_kind is not None
+                    and relation_kind != assignments[-1]):
+                disagreements.append(
+                    {"edge": [ia, ib], "faces": [f_idx, g_idx],
+                     "record": assignments[-1],
+                     "relation": relation_kind})
+        elif relation_kind is not None:
+            assignments.append(relation_kind)
+            sources.append("relation")
         else:
-            if flo.side == fhi.side:
-                raise ValueError(
-                    f"folded edge {a}-{b} joins faces of the same side "
-                    f"({flo.side}): inconsistent state")
-            # 上の面が見えている側が BACK = 表同士が向き合う = 谷
-            assignments.append("V" if fhi.side == "BACK" else "M")
-        # 曲がったヒンジ: 共有辺の像が面ごとに一致しない
-        p2, q2 = apply(fhi.mat, a), apply(fhi.mat, b)
-        gap = min(max(math.dist(p, p2), math.dist(q, q2)),
-                  max(math.dist(p, q2), math.dist(q, p2)))
-        if gap > 1e-6:
-            bent_edges.append({"edge": [ia, ib], "faces": [lo, hi],
-                               "gap": gap})
+            upper = max(f_idx, g_idx)
+            assignments.append(
+                "V" if state.faces[upper].side == "BACK" else "M")
+            sources.append("list_view")
 
-    return CreasePattern(vertices, edges, assignments, faces,
-                         sheet_size=state.size,
-                         diagnostics={"bent_edges": bent_edges})
-
+    return CreasePattern(
+        vertices, edges, assignments, faces,
+        sheet_size=state.size,
+        sheet_width=state.width, sheet_height=state.height,
+        diagnostics={"bent_edges": bent_edges,
+                     "assignment_sources": sources,
+                     "assignment_disagreements": disagreements})
 
 # ---------------------------------------------------------------- FOLD 出力
 
@@ -270,18 +327,25 @@ def state_to_fold(state: FaceState, title: str | None = None) -> dict:
                                               ring[(k + 1) % len(ring)])))]
                     for k in range(len(ring))] for ring in cp.faces]
 
-    # faceOrders: 折り位置で重なる面の組だけ。
+    # faceOrders: 部分順序の関係から作る。関係 (上, 下, 領域) ごとに
+    # [上, 下, s] を1つ書く（同じ組・同じ向きの領域が複数あっても
+    # 1項目。組が領域で上下逆転する織り込みでは両向きが現れる）。
     # s=+1 は f が g の法線方向側。法線は表（FRONT）向きなので、
     # g が FRONT なら「f が上」= +1、g が BACK なら「f が上」= -1。
+    # standard faceOrders has no regions, so a woven pair (both
+    # directions over disjoint regions) can only carry one entry:
+    # the direction covering the larger total area.  The exact
+    # region-wise relations are in orilang:layer_relations.
+    pair_area: dict[tuple[int, int], float] = {}
+    for r in state.layer_relations:
+        key = (r.above, r.below)
+        pair_area[key] = pair_area.get(key, 0.0) + r.area
     face_orders = []
-    folded = [f.folded for f in state.faces]
-    for i in range(len(state.faces)):
-        for j in range(i + 1, len(state.faces)):
-            if overlap_area(folded[i], folded[j]) > 1e-7:
-                # j が上（下→上順）。[j, i, s] と [i, j, t] のうち
-                # [上の面, 下の面, s] を1つだけ書く。
-                s = 1 if state.faces[i].side == "FRONT" else -1
-                face_orders.append([j, i, s])
+    for (above, below), area in sorted(pair_area.items()):
+        if area < pair_area.get((below, above), 0.0):
+            continue
+        s = 1 if state.faces[below].side == "FRONT" else -1
+        face_orders.append([above, below, s])
 
     # 折り位置の頂点座標: その頂点を含む面の像の平均。
     # 面ごとに像がずれる頂点（曲がったヒンジ）は記録する。
@@ -325,14 +389,28 @@ def state_to_fold(state: FaceState, title: str | None = None) -> dict:
             "faceOrders": face_orders,
         }],
         "orilang:sheet_size": state.size,
+        "orilang:sheet_width": state.width,
+        "orilang:sheet_height": state.height,
         "orilang:layer_order": list(range(len(state.faces))),
+        "orilang:layer_relations": [
+            [r.above, r.below, [[x, y] for x, y in r.region]]
+            for r in state.layer_relations],
+        "orilang:creases": [
+            [a[0], a[1], b[0], b[1], kind]
+            for a, b, kind in state.creases],
         "orilang:face_transforms": [list(f.mat) for f in state.faces],
         "orilang:bent_edges": cp.diagnostics["bent_edges"],
         "orilang:bent_vertices": bent_vertices,
+        "orilang:assignment_sources":
+            cp.diagnostics["assignment_sources"],
         "orilang:assignment_note":
-            "M/V derived from the global layer order; hidden creases "
-            "may be misassigned if that order is locally wrong "
-            "(see crease_check Maekawa check).",
+            "M/V from crease history (orilang:creases, sheet-front "
+            "relative) where recorded, else from the local layer "
+            "relation at the hinge (orilang:layer_relations); "
+            "faceOrders are derived from those relations (one "
+            "entry per pair, the larger-area direction for a "
+            "woven pair); exact regions are in "
+            "orilang:layer_relations.",
     }
     if title:
         data["file_title"] = title
@@ -385,8 +463,12 @@ def fold_to_crease_pattern(data: dict) -> CreasePattern:
                  f"face vertex out of range: {ring}")
         faces.append(ring)
     size = data.get("orilang:sheet_size")
+    width = data.get("orilang:sheet_width")
+    height = data.get("orilang:sheet_height")
     return CreasePattern(vertices, edges, list(assignments), faces,
-                         sheet_size=float(size) if size else None)
+                         sheet_size=float(size) if size else None,
+                         sheet_width=float(width) if width else None,
+                         sheet_height=float(height) if height else None)
 
 
 def read_fold(path) -> CreasePattern:
@@ -425,9 +507,13 @@ def crease_pattern_to_state(cp: CreasePattern) -> FaceState:
     面0を orig 座標のまま置き、隣の面へ伝播する: "F" なら同じ変換、
     "M"/"V" なら折り位置の共有辺で反射した変換。閉路で変換が
     食い違えば、その割り当てでは平らに畳めない（または曲がった
-    ヒンジがある）のでエラー。重なり順は折り目隣接面同士の
-    上下制約（谷なら BACK の面が上、山なら FRONT の面が上）を
-    位相ソートしたもの。全体の剛体運動ぶんだけ元の状態と
+    ヒンジがある）のでエラー。関係は折り目隣接面同士の上下制約
+    （谷なら BACK の面が上、山なら FRONT の面が上、領域は重なり
+    多角形）から作る。リスト順はその制約の位相ソート（制約が
+    領域をまたいで循環する織り込みでは位相順序は存在しないので
+    面番号順のビューにし、関係そのものが層順序になる。点で
+    循環する制約は FaceState の関係検査が弾く）。山谷履歴は
+    M/V 辺から復元する。全体の剛体運動ぶんだけ元の状態と
     ずれることがある。"""
     n = len(cp.faces)
     _require(n > 0, "no faces")
@@ -476,14 +562,32 @@ def crease_pattern_to_state(cp: CreasePattern) -> FaceState:
         want_upper_side = "BACK" if assign == "V" else "FRONT"
         upper = f if side(mats[f]) == want_upper_side else g
         constraints.append((g if upper == f else f, upper))
-    order = _topo_order(n, constraints)
+    try:
+        order = _topo_order(n, constraints)
+    except ValueError:
+        order = list(range(n))     # woven constraints: no total order
     size = cp.sheet_size
     if size is None:
         xs = [v[0] for v in cp.vertices]
         ys = [v[1] for v in cp.vertices]
         size = max(max(xs) - min(xs), max(ys) - min(ys))
     faces = [Face(cp.face_polygon(i), mats[i]) for i in order]
-    return FaceState(faces, size)
+    pos = {face: k for k, face in enumerate(order)}
+    folded = [[apply(mats[i], v) for v in cp.face_polygon(i)]
+              for i in range(n)]
+    relations = []
+    for below, upper in constraints:
+        overlap = _rel_intersection(folded[upper], folded[below])
+        if overlap:
+            relations.append(LayerRelation(
+                pos[upper], pos[below], tuple(overlap)))
+    creases = tuple(
+        (cp.vertices[u], cp.vertices[v],
+         "VALLEY" if assign == "V" else "MOUNTAIN")
+        for (u, v), assign in zip(cp.edges, cp.assignments)
+        if assign in ("M", "V"))
+    return FaceState(faces, size, creases=creases,
+                     layer_relations=tuple(relations))
 
 
 def _mat_from_polygons(src, dst):
@@ -532,6 +636,8 @@ def fold_to_state(data: dict) -> FaceState:
         ys = [v[1] for v in cp.vertices]
         size = max(max(xs) - min(xs), max(ys) - min(ys))
 
+    width = data.get("orilang:sheet_width")
+    height = data.get("orilang:sheet_height")
     transforms = data.get("orilang:face_transforms")
     if transforms is not None:
         _require(len(transforms) == n,
@@ -541,7 +647,33 @@ def fold_to_state(data: dict) -> FaceState:
                  "orilang:layer_order is not a permutation of faces")
         faces = [Face(cp.face_polygon(i), tuple(transforms[i]))
                  for i in order]
-        return FaceState(faces, size)
+        pos = {face: k for k, face in enumerate(order)}
+        relations = None
+        if data.get("orilang:layer_relations") is not None:
+            relations = []
+            for entry in data["orilang:layer_relations"]:
+                _require(len(entry) == 3,
+                         f"bad orilang:layer_relations entry {entry}")
+                above, below, region = entry
+                _require(0 <= above < n and 0 <= below < n,
+                         "orilang:layer_relations face out of range")
+                relations.append(LayerRelation(
+                    pos[above], pos[below],
+                    tuple((float(x), float(y)) for x, y in region)))
+            relations = tuple(relations)
+        creases = ()
+        if data.get("orilang:creases") is not None:
+            creases = tuple(
+                ((float(ax), float(ay)), (float(bx), float(by)), kind)
+                for ax, ay, bx, by, kind in data["orilang:creases"]
+                if kind in ("VALLEY", "MOUNTAIN"))
+            _require(len(creases) == len(data["orilang:creases"]),
+                     "orilang:creases kind must be VALLEY/MOUNTAIN")
+        # explicit relations are validated by the constructor:
+        # a cycle at a point or opposite relations over one
+        # region in the file are rejected, not restored
+        return FaceState(faces, size, width=width, height=height,
+                         creases=creases, layer_relations=relations)
 
     folded_frame = None
     for frame in data.get("file_frames", []):
@@ -556,19 +688,38 @@ def fold_to_state(data: dict) -> FaceState:
         mats = [_mat_from_polygons(cp.face_polygon(i),
                                    [coords[v] for v in cp.faces[i]])
                 for i in range(n)]
-        # faceOrders [f, g, s] -> 上下制約
+        # faceOrders [f, g, s] -> 関係（領域は重なり多角形。
+        # 標準形式は領域を持てないので、織り込みの領域情報は
+        # ここでは失われ、重なり全体でその向きになる）
         constraints = []
         for f, g, s in folded_frame.get("faceOrders",
                                         data.get("faceOrders", [])):
             if s == 0:
                 continue
+            _require(0 <= f < n and 0 <= g < n,
+                     "faceOrders face out of range")
             g_front = mats[g][0] * mats[g][3] - mats[g][1] * mats[g][2] > 0
             f_above = (s > 0) == g_front
             constraints.append((g, f) if f_above else (f, g))
-        order = _topo_order(n, constraints) if constraints \
-            else list(range(n))
+        try:
+            order = _topo_order(n, constraints) if constraints \
+                else list(range(n))
+        except ValueError:
+            order = list(range(n))  # woven: no total order view
+        pos = {face: k for k, face in enumerate(order)}
+        folded = [[apply(mats[i], v) for v in cp.face_polygon(i)]
+                  for i in range(n)]
+        relations = []
+        for below, upper in constraints:
+            overlap = _rel_intersection(folded[upper], folded[below])
+            if overlap:
+                relations.append(LayerRelation(
+                    pos[upper], pos[below], tuple(overlap)))
         return FaceState([Face(cp.face_polygon(i), mats[i])
-                          for i in order], size)
+                          for i in order], size,
+                         width=width, height=height,
+                         layer_relations=tuple(relations)
+                         if relations else None)
 
     return crease_pattern_to_state(cp)
 

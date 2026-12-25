@@ -11,6 +11,7 @@ import pathlib
 import sys
 
 from compiler import run_source
+from layer_order import visible_pieces
 from orilang import render_svg, visible_face_edges
 from validate import validate_source
 
@@ -75,33 +76,42 @@ def render_diagram(src, labels, outlines, out, rotate_deg=45, cols=3,
                 except OSError:
                     pass
         dr.text((ox + 10, oy + 8), label, fill=(0, 0, 0), font=font)
-        n = len(state.layers)
-        for i, layer in enumerate(state.layers):
-            depth = i / max(1, n - 1)
+        # visible pieces by the region-wise partial order, same
+        # as the SVG (not a painter's algorithm over the list
+        # view, which is locally wrong in woven states)
+        for i, piece, depth, has_below in visible_pieces(
+                [layer.poly for layer in state.layers],
+                state.relations):
+            layer = state.layers[i]
             if layer.side == "FRONT":
                 fill = (int(70 + 65 * depth), int(140 + 66 * depth),
                         int(190 + 45 * depth))
             else:
                 v = int(205 + 45 * depth)
                 fill = (v, v, v)
-            dr.polygon([T(p) for p in polys[i]], fill=fill,
-                       outline=(34, 34, 34))
-            if i < n - 1:
-                # layer edge lines: inset outline under the top layer
-                screen = [T(p) for p in polys[i]]
+            screen = [T(R(pt)) for pt in piece]
+            dr.polygon(screen, fill=fill, outline=(34, 34, 34))
+            if has_below:
+                # layer edge line: inset outline inside a visible
+                # piece with another layer under it there
                 gx = sum(pt[0] for pt in screen) / len(screen)
                 gy = sum(pt[1] for pt in screen) / len(screen)
-                inset = []
-                for x, y in screen:
-                    d = math.hypot(gx - x, gy - y) or 1.0
-                    inset.append((x + (gx - x) / d * 4.0,
-                                  y + (gy - y) / d * 4.0))
-                dr.polygon(inset, outline=(68, 68, 68))
+                if min(math.hypot(gx - x, gy - y)
+                       for x, y in screen) > 7.0:
+                    inset = []
+                    for x, y in screen:
+                        d = math.hypot(gx - x, gy - y) or 1.0
+                        inset.append((x + (gx - x) / d * 4.0,
+                                      y + (gy - y) / d * 4.0))
+                    dr.polygon(inset, outline=(68, 68, 68))
         # visible face boundaries on top of all fills (same rule
         # as the SVG: seams between showing faces must not be
         # painted over, hidden edges stay hidden)
-        for seg in visible_face_edges([layer.poly for layer in state.layers]):
-            dr.line([T(R(seg[0])), T(R(seg[1]))], fill=(34, 34, 34), width=1)
+        for seg in visible_face_edges(
+                [layer.poly for layer in state.layers],
+                state.relations):
+            dr.line([T(R(seg[0])), T(R(seg[1]))],
+                    fill=(34, 34, 34), width=1)
         arrows = arrow if isinstance(arrow, list) else ([arrow] if arrow else [])
         for arrow in arrows:
             srcp, dstp, kind = arrow[0], arrow[1], arrow[2]
@@ -116,8 +126,9 @@ def render_diagram(src, labels, outlines, out, rotate_deg=45, cols=3,
                 ux, uy = -dy / norm, dx / norm
                 p = (mx - 1000 * ux, my - 1000 * uy)
                 q = (mx + 1000 * ux, my + 1000 * uy)
-            dash = [6, 4] if kind == "VALLEY" else [10, 3, 2, 3]
-            color = (37, 99, 235) if kind == "VALLEY" else (220, 38, 38)
+            crease_kind = arrow[8] if len(arrow) >= 9 else kind
+            dash = [6, 4] if crease_kind == "VALLEY" else [10, 3, 2, 3]
+            color = (37, 99, 235) if crease_kind == "VALLEY" else (220, 38, 38)
             drawn = set()
             for layer in state.layers:
                 seg = _clip_segment_convex(p, q, layer.poly)
@@ -173,7 +184,7 @@ def render_diagram(src, labels, outlines, out, rotate_deg=45, cols=3,
                         (bx + ty * 5.5, by - tx * 5.5)], fill=(17, 17, 17))
             sx, sy = pts[0]
             dr.ellipse([sx - 4, sy - 4, sx + 4, sy + 4], fill=(17, 17, 17))
-            if kind == "TUCK" and len(arrow) >= 7:
+            if kind in ("TUCK", "SINK") and len(arrow) >= 7:
                 # hidden continuation into the pocket (dashed grey)
                 hx, hy = T(R(arrow[6]))
                 length = math.dist((ex, ey), (hx, hy)) or 1.0

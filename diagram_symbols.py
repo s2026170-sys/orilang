@@ -721,13 +721,16 @@ def _point_in_poly(pt, poly):
     return inside
 
 
-def hidden_face_edges(polys):
+def hidden_face_edges(polys, relations=None):
     """Complement of orilang.visible_face_edges: edge sub-segments
     covered on BOTH sides by higher faces, i.e. the parts a diagram
     may optionally show as 隠れ線 (e.g. where a tucked tip lies, or
     the far wall of a pocket in a squash inset).  Same splitting
     rule as visible_face_edges, opposite keep-test, deduplicated.
-    polys are model-coordinate face polygons, bottom -> top."""
+    polys are model-coordinate face polygons in list-view order;
+    relations, when given, are the region-wise partial order
+    (SPEC section 19) and decide which face is on top at a point,
+    which can differ from list order in woven states."""
     edges = []
     for i, poly in enumerate(polys):
         for k in range(len(poly)):
@@ -735,12 +738,29 @@ def hidden_face_edges(polys):
             if math.dist(a, b) > 1e-9:
                 edges.append((i, a, b))
 
+    rel_boxes = None
+    if relations is not None:
+        from layer_order import bbox as _bbox
+        from layer_order import point_in_poly as _rel_in
+        rel_boxes = [_bbox(r.region) for r in relations]
+
     def topmost(pt):
-        top = None
-        for i, poly in enumerate(polys):
-            if _point_in_poly(pt, poly):
-                top = i
-        return top
+        covering = [i for i, poly in enumerate(polys)
+                    if _point_in_poly(pt, poly)]
+        if not covering:
+            return None
+        if relations is None:
+            return covering[-1]
+        below = {i: set() for i in covering}
+        for r, rb in zip(relations, rel_boxes):
+            if (r.above in below and r.below in below
+                    and rb[0] - 1e-9 <= pt[0] <= rb[2] + 1e-9
+                    and rb[1] - 1e-9 <= pt[1] <= rb[3] + 1e-9
+                    and _rel_in(pt, r.region)):
+                below[r.above].add(r.below)
+        maximal = [i for i in covering
+                   if not any(i in below[j] for j in covering)]
+        return max(maximal) if maximal else covering[-1]
 
     seen, out = set(), []
     for i, a, b in edges:

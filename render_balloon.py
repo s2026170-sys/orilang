@@ -2,8 +2,9 @@
 
 Usage: python3 render_balloon.py [output.svg]
 Writes the SVG and a same-name PNG preview.  Refuses to render
-if the validator finds a problem.  Collapse motion and tucks
-are approximations; see examples/balloon.ori2.
+if the validator finds a problem.  Precrease, waterbomb
+collapse and pocket tucks are exact primitives; inflating
+the balloon (3D) is out of scope.
 """
 import pathlib
 import sys
@@ -18,7 +19,7 @@ def main():
                        else "output/balloon.svg")
     src = pathlib.Path("examples/balloon.ori2").read_text()
     render_diagram(src, [panel_label(i) for i in range(len(LABELS))],
-                   OUTLINES, out, rotate_deg=45, cols=4)
+                   OUTLINES, out, rotate_deg=0, cols=5)
 
 
 if __name__ == "__main__":

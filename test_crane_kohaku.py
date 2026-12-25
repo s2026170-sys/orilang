@@ -40,7 +40,7 @@ OUTLINES = [
 EXPECTED_FOOTPRINT = [10000, 7500, 5000, 2500, 1250, 1875, 1875,
                       1250, 1250, 1250, 1553.3009, 1553.3009,
                       1035.5339, 1035.5339, 1035.5339, 1035.5339,
-                      671.9028, 559.2892, 555.4880]
+                      671.9028, 559.2949, 555.4942]
 EXPECTED_FACES = [1, 3, 5, 6, 8, 12, 12, 16, 16, 16, 28, 28, 40,
                   60, 60, 60, 80, 112, 128]
 
@@ -75,23 +75,28 @@ for i in (0, 1, 2, 3, 4, 6, 8, 9, 11, 12, 15, 16, 17):
     assert vm.history[i][2], i
 print("panel semantics OK: turn-over symbol on pre-turn panels")
 
-# neck/tail tips after step 13, head tip moved down/in at step 14
+# neck/tail tips after step 13, head tip moved down/in at step 14.
+# Destinations lie exactly on the circle around the base hinge
+# (50, 35.35533905932738) with radius 25*sqrt(2), so the reverse
+# crease passes through the hinge and connects to the existing
+# crease network (off-circle destinations made sliver vertices
+# and Kawasaki violations; SPEC section 19).
 def has_vertex(state, pt):
     return any(abs(p[0] - pt[0]) < 1e-6 and abs(p[1] - pt[1]) < 1e-6
                for f in state.faces for p in f.folded)
 
-assert has_vertex(states[17], (29.7157287525381, 64.32233047033631))
-assert has_vertex(states[17], (70.2842712474619, 64.32233047033631))
-assert not has_vertex(states[18], (29.7157287525381, 64.32233047033631))
+assert has_vertex(states[17], (29.720094557980634, 64.3160958737263))
+assert has_vertex(states[17], (70.27990544201937, 64.3160958737263))
+assert not has_vertex(states[18], (29.720094557980634, 64.3160958737263))
 # head: inside-reverse MIDWAY along the neck, not at the tip.
 # The crease crosses the neck axis 14 units from the tip (neck
 # length ~34.5, so about 40% down from the tip, y ~ 52 between
 # tip y=64.3 and base y~34.3); the beak points down/outward.
-head_tip = (25.14112851003502, 44.10705348964423)
+head_tip = (25.145494315477553, 44.100818893034216)
 assert has_vertex(states[18], head_tip)
-assert head_tip[1] < 64.32233047033631          # below the neck tip
-assert head_tip[0] < 29.7157287525381           # outward, left of neck
-assert not has_vertex(states[18], (41.7157287525381, 52.32233047033631))
+assert head_tip[1] < 64.3160958737263          # below the neck tip
+assert head_tip[0] < 29.720094557980634           # outward, left of neck
+assert not has_vertex(states[18], (41.720094557980634, 52.3160958737263))
 # panel 18 arrow points down/outward and its crease segment lies
 # across the middle of the neck, well away from both tip and base
 arrow = vm.history[17][2][0]
@@ -103,7 +108,7 @@ assert abs(crease_mid[1] - 52.1) < 1.0, crease_mid
 # head length (tip to crease along the neck) is a substantial
 # fraction of the neck, not a tiny tip fold
 import math
-neck_tip = (29.7157287525381, 64.32233047033631)
+neck_tip = (29.720094557980634, 64.3160958737263)
 assert math.dist(neck_tip, crease_mid) > 10, crease_mid
 assert head_tip[1] < crease_mid[1]              # beak below the crease
 print("neck/tail up at 18, head reversed midway down the neck at 19")
@@ -115,10 +120,10 @@ try:
 except Exception as e:
     assert "collapse_pocket" in str(e), e
 assert validate_arrow(((200, 200), (25, 25), "VALLEY"), states[7].faces)
-bad = SRC.replace("[(29.7157287525381,64.32233047033631),"
-                  "(70.2842712474619,64.32233047033631)]",
-                  "[(29.7157287525381,64.32233047033631),"
-                  "(70.2842712474619,64.32233047033631),(50,80)]")
+bad = SRC.replace("[(29.720094557980634,64.3160958737263),"
+                  "(70.27990544201937,64.3160958737263)]",
+                  "[(29.720094557980634,64.3160958737263),"
+                  "(70.27990544201937,64.3160958737263),(50,80)]")
 assert validate_source(bad), "three neck/tail destinations accepted"
 print("wrong fixtures rejected: collapse without pocket, empty-space "
       "arrow, three reverse destinations")

@@ -6,10 +6,31 @@ Faces sharing an edge in the original sheet are physically connected.
 A fold is rejected if it would tear a connection: any connected pair
 split by the fold must share an edge lying exactly on the crease line.
 This catches pocket/layer impossibilities a plain layer stack cannot.
+
+Layer order is a region-wise partial order, not the bottom->top
+face list (SPEC section 19, layer_order.py): FaceState.layer_relations
+holds (above, below, region) facts over folded-plane regions, so a
+woven state -- A over B here, under B there -- is representable.
+The face list remains as a view for stack-position selectors.
+Mountain/valley history is likewise state: FaceState.creases records
+(original-sheet segment, kind) with the kind relative to the FRONT
+side of the sheet, appended by every operation that folds a crease,
+so the crease pattern assignment comes from history, not from
+estimating local order out of a global list.
 """
 from __future__ import annotations
 import math
 from dataclasses import dataclass
+from layer_order import (LayerRelation, above_at as _above_at,
+                         bbox as _bbox, bbox_overlap as _bbox_overlap,
+                         centroid as _centroid,
+                         derive_relations_from_order,
+                         intersection as _intersection,
+                         point_in_poly as _point_in_poly,
+                         poly_area as _poly_area,
+                         stack_at as _stack_at,
+                         subtract_convex as _subtract_convex,
+                         transform_relations, validate_relations)
 from orilang import clip, reflect, side_of, area, Layer, OrigamiState
 
 Pt = tuple[float, float]
@@ -136,6 +157,150 @@ def _check_state(faces, size, what):
                     f"(shared edge lands {dist:.3f} apart)")
 
 
+def _union_area(polys):
+    """Exact union area by slab decomposition (same algorithm as
+    validate.union_area; duplicated here because validate imports
+    the compiler, which imports this module)."""
+    xs = [p[0] for poly in polys for p in poly]
+    edges = [(poly[i], poly[(i + 1) % len(poly)])
+             for poly in polys for i in range(len(poly))]
+    for (a, b) in edges:
+        for (c, d) in edges:
+            den = (b[0] - a[0]) * (d[1] - c[1]) - (b[1] - a[1]) * (d[0] - c[0])
+            if abs(den) < 1e-12:
+                continue
+            t = ((c[0] - a[0]) * (d[1] - c[1])
+                 - (c[1] - a[1]) * (d[0] - c[0])) / den
+            u = ((c[0] - a[0]) * (b[1] - a[1])
+                 - (c[1] - a[1]) * (b[0] - a[0])) / den
+            if 0 < t < 1 and 0 < u < 1:
+                xs.append(a[0] + t * (b[0] - a[0]))
+    xs = sorted(set(xs))
+    total = 0.0
+    for x0, x1 in zip(xs, xs[1:]):
+        if x1 - x0 < 1e-12:
+            continue
+        xm = (x0 + x1) / 2
+        spans = []
+        for poly in polys:
+            ys = []
+            for i in range(len(poly)):
+                ax, ay = poly[i]
+                bx, by = poly[(i + 1) % len(poly)]
+                if (ax - xm) * (bx - xm) < 0:
+                    ys.append(ay + (by - ay) * (xm - ax) / (bx - ax))
+            ys.sort()
+            spans += list(zip(ys[::2], ys[1::2]))
+        spans.sort()
+        covered, cur0, cur1 = 0.0, None, None
+        for s0, s1 in spans:
+            if cur0 is None:
+                cur0, cur1 = s0, s1
+            elif s0 <= cur1:
+                cur1 = max(cur1, s1)
+            else:
+                covered += cur1 - cur0
+                cur0, cur1 = s0, s1
+        if cur0 is not None:
+            covered += cur1 - cur0
+        total += covered * (x1 - x0)
+    return total
+
+
+def _segment_covered(seg, recorded, kind):
+    """True if recorded crease segments of the given kind cover seg
+    (collinear overlapping intervals cover the whole segment)."""
+    a, b = seg
+    d = (b[0] - a[0], b[1] - a[1])
+    length = math.hypot(*d)
+    if length < 1e-9:
+        return False
+    u = (d[0] / length, d[1] / length)
+    intervals = []
+    for p, q, k in recorded:
+        if k != kind:
+            continue
+        # both endpoints on the line through seg?
+        if (abs((p[0] - a[0]) * u[1] - (p[1] - a[1]) * u[0]) > 1e-6
+                or abs((q[0] - a[0]) * u[1] - (q[1] - a[1]) * u[0]) > 1e-6):
+            continue
+        t0 = (p[0] - a[0]) * u[0] + (p[1] - a[1]) * u[1]
+        t1 = (q[0] - a[0]) * u[0] + (q[1] - a[1]) * u[1]
+        intervals.append((min(t0, t1), max(t0, t1)))
+    covered = 0.0
+    for t0, t1 in sorted(intervals):
+        if t0 > covered + 1e-6:
+            return False
+        covered = max(covered, t1)
+    return covered >= length - 1e-6
+
+
+def flip_kind(kind):
+    return "MOUNTAIN" if kind == "VALLEY" else "VALLEY"
+
+
+def sheet_kind(viewer_kind, face_side):
+    """Crease kind relative to the FRONT side of the sheet, from
+    the kind as seen by the viewer folding a face whose showing
+    side is face_side.  Valley as seen looking at the back of the
+    sheet is mountain from the front.  Crease records store the
+    sheet-relative kind, so they stay meaningful after turn_over
+    and can be read straight into a crease pattern (whose
+    assignment convention is front-side)."""
+    return viewer_kind if face_side == "FRONT" else flip_kind(viewer_kind)
+
+
+def _point_on_segment(pt, a, b, tol=1e-5):
+    d = (b[0] - a[0], b[1] - a[1])
+    length = math.hypot(*d)
+    if length < 1e-12:
+        return math.dist(pt, a) <= tol
+    if abs((pt[0] - a[0]) * d[1] - (pt[1] - a[1]) * d[0]) / length > tol:
+        return False
+    t = ((pt[0] - a[0]) * d[0] + (pt[1] - a[1]) * d[1]) / (length * length)
+    return -1e-9 <= t <= 1 + 1e-9
+
+
+def latest_crease_kind(seg, recorded):
+    """Kind of the most recent recorded crease covering the
+    midpoint of seg (original-sheet coordinates), or None.
+    Records are chronological: a crease folded valley, unfolded
+    and refolded mountain carries both records and the latest
+    one is the current assignment."""
+    mid = ((seg[0][0] + seg[1][0]) / 2, (seg[0][1] + seg[1][1]) / 2)
+    for p, q, kind in reversed(recorded):
+        if _point_on_segment(mid, p, q):
+            return kind
+    return None
+
+
+def _latest_kind_covers(seg, recorded, kind):
+    """True if every part of seg's latest recorded kind is kind
+    (a segment precreased valley then refolded mountain is
+    mountain, even though valley records still cover it)."""
+    a, b = seg
+    d = (b[0] - a[0], b[1] - a[1])
+    length = math.hypot(*d)
+    if length < 1e-9:
+        return False
+    ts = [0.0, 1.0]
+    for p, q, _k in recorded:
+        for pt in (p, q):
+            if _point_on_segment(pt, a, b, tol=1e-6):
+                ts.append(((pt[0] - a[0]) * d[0]
+                           + (pt[1] - a[1]) * d[1]) / (length * length))
+    ts = sorted(set(round(t, 12) for t in ts))
+    for t0, t1 in zip(ts, ts[1:]):
+        if t1 - t0 < 1e-12:
+            continue
+        tm = (t0 + t1) / 2
+        sub = ((a[0] + t0 * d[0], a[1] + t0 * d[1]),
+               (a[0] + t1 * d[0], a[1] + t1 * d[1]))
+        if latest_crease_kind(sub, recorded) != kind:
+            return False
+    return True
+
+
 def _top_group(faces, target_area, what):
     """Split faces into (rest, top group) where the top group is the
     smallest suffix whose total area is target_area.  Layer groups
@@ -213,16 +378,428 @@ def narrow_lower_geometry(left, right, bottom, axis):
 
 class FaceState:
     def __init__(self, faces: list[Face], size: float = 100.0,
-                 width=None, height=None):
-        self.faces = faces  # bottom -> top
+                 width=None, height=None, creases=(),
+                 layer_relations=None, _trusted_relations=False):
+        # faces is the bottom->top LIST VIEW (stack-position
+        # selectors, rendering tie-break).  The layer order itself
+        # is layer_relations, a region-wise partial order; see
+        # layer_order.py and SPEC section 19.
+        self.faces = faces
         self.size = size
         self.width = size if width is None else width
         self.height = size if height is None else height
+        # Crease history: (orig_a, orig_b, kind) segments in
+        # original-sheet coordinates, kind relative to the FRONT
+        # side of the sheet (sheet_kind), in chronological order.
+        # A crease is not just a drawn line: precrease() splits
+        # faces along it, so the subdivision (and this record)
+        # survives unfolding and later operations, and every
+        # operation that folds a crease appends its record, so the
+        # mountain/valley assignment of the crease pattern is read
+        # from history instead of estimated from a global layer
+        # list.  collapse_waterbomb checks these records instead
+        # of trusting that the sheet was precreased.  Orig
+        # coordinates make the record independent of where the
+        # model currently sits in the plane.
+        self.creases = tuple(creases)
+        if layer_relations is None:
+            # Hand-built / imported total-order state: the list is
+            # all the layer information there is, so derive the
+            # complete relations it implies.
+            layer_relations = derive_relations_from_order(
+                [f.folded for f in faces])
+        elif not _trusted_relations:
+            validate_relations([f.folded for f in faces],
+                               layer_relations)
+        self.layer_relations = tuple(layer_relations)
+        self._rel_boxes = None
+
     @property
     def area(self):
         return self.width * self.height
-    def _spawn(self, faces):
-        return FaceState(faces, self.size, self.width, self.height)
+
+    # --- layer-order queries (partial order, not the list view) --
+    def layer_order_view(self):
+        """Bottom->top face indices of the list view.  This is a
+        view for stack-position selectors and tie-breaking, NOT
+        the layer order: in a woven state no total order agrees
+        with the relations everywhere."""
+        return list(range(len(self.faces)))
+
+    def stack_at(self, pt):
+        """Faces covering pt, bottom -> top in the local stack
+        there (relations at pt; list order breaks ties)."""
+        if self._rel_boxes is None:
+            self._rel_boxes = [_bbox(r.region)
+                               for r in self.layer_relations]
+        return _stack_at([f.folded for f in self.faces],
+                         self.layer_relations, tuple(pt),
+                         self._rel_boxes)
+
+    def topmost_at(self, pt):
+        stack = self.stack_at(pt)
+        return stack[-1] if stack else None
+
+    def above_at(self, a, b, pt):
+        """True/False if face a is above/below face b at pt,
+        None if the relations do not decide the pair there."""
+        return _above_at(self.layer_relations, a, b, tuple(pt))
+
+    def _spawn(self, faces, creases=None, layer_relations=None,
+               _rigid=None):
+        """Next state with these faces.  Unless relations are given
+        explicitly or the whole model moved rigidly (_rigid =
+        (apply_pt, swap_direction, index_map), turn_over/rotate),
+        relations and crease history are carried through the
+        transition by _transition_relations: staying faces keep
+        their relations exactly, moved pieces are inserted into
+        the local stack at their landing place, and folded hinges
+        whose mountain/valley kind is new or flipped are recorded.
+        """
+        new_creases = (self.creases if creases is None
+                       else tuple(creases))
+        if layer_relations is not None:
+            relations = tuple(layer_relations)
+        elif _rigid is not None:
+            apply_pt, swap, index_map = _rigid
+            relations = transform_relations(
+                self.layer_relations, apply_pt, swap=swap,
+                index_map=index_map)
+        else:
+            relations, auto = self._transition_relations(
+                faces, new_creases)
+            new_creases = new_creases + tuple(auto)
+        return FaceState(faces, self.size, self.width, self.height,
+                         new_creases, layer_relations=relations,
+                         _trusted_relations=True)
+
+    def _transition_relations(self, faces, new_creases):
+        """Relations + auto-recorded creases for a state reached
+        by an operation from self.
+
+        Lineage: every new face's orig polygon is a piece of one
+        old face's orig polygon (operations only subdivide), so
+        its ancestor is the old face containing its orig centroid.
+        A piece whose transform is unchanged stayed; the rest
+        moved.  Then, per overlapping pair of new faces:
+
+        - both stayed: the old relation between their ancestors,
+          clipped to the pieces' overlap.  This is the fix for
+          reverse_points: the stump and the body do not move, so
+          their local order is whatever it was, even though the
+          operation rewrites the global list around them.
+        - both moved: list order over the overlap (a bundle that
+          flips over reverses its internal order, which is what
+          the operation's list placement says).
+        - one moved (M), one stayed (S): M is inserted into the
+          local stack of staying faces at each point of the
+          overlap, at depth t = the number of staying faces
+          covering that point that sit below M in the operation's
+          list placement.  TOP placement is t = all of them,
+          BOTTOM is t = 0, INSIDE/tuck/sink placements land in
+          the middle of the *local* stack -- below the front
+          wall and above the back wall at that place, whatever
+          unrelated faces the global list interleaves.  The
+          overlap is subdivided by the staying faces whose
+          coverage can change the comparison, so the direction
+          is exact per sub-region, not sampled.
+
+        Acyclicity at a point follows by induction: staying faces
+        keep their (acyclic) local order, moved pieces keep list
+        order among themselves, and each moved piece's insertion
+        depth is monotone in its list position, so assigning
+        staying faces their local rank and moved pieces depth
+        minus a list-order epsilon is a strict key for every
+        relation at that point.
+
+        Crease auto-recording: a folded hinge (adjacent faces
+        overlapping on the same side of their shared edge) whose
+        kind -- from the local relation at the hinge: upper face
+        showing BACK is valley, FRONT is mountain -- is not the
+        latest recorded kind for that segment gets a record.
+        Operations that know their crease kind record it
+        explicitly before spawning and win over this derivation
+        (the operation knows its fold direction; a relation that
+        disagrees at that hinge is reported by fold_io as an
+        assignment disagreement, not silently obeyed);
+        rewrites with no single crease line (collapse_pocket,
+        petal_fold, open_pocket_squash, collapse_waterbomb) get
+        their new/flipped hinges recorded here, from the local
+        relation at the hinge rather than the global list.
+        Bent hinges (shared edge images apart) are skipped: their
+        kind is whatever history already recorded, and fold_io
+        falls back to the local relation if there is none."""
+        old_polys = [f.folded for f in self.faces]
+        new_polys = [f.folded for f in faces]
+        old_orig_boxes = [_bbox(f.orig) for f in self.faces]
+        ancestor, stayed = [], []
+        for face in faces:
+            cen = _centroid(face.orig)
+            anc = None
+            for i, old in enumerate(self.faces):
+                b = old_orig_boxes[i]
+                if (b[0] - 1e-9 <= cen[0] <= b[2] + 1e-9
+                        and b[1] - 1e-9 <= cen[1] <= b[3] + 1e-9
+                        and _point_in_poly(cen, old.orig)):
+                    anc = i
+                    break
+            ancestor.append(anc)
+            stayed.append(
+                anc is not None and max(
+                    abs(a - b) for a, b in zip(
+                        face.mat, self.faces[anc].mat)) < 1e-7)
+        old_by_pair: dict[tuple[int, int], list] = {}
+        for r in self.layer_relations:
+            old_by_pair.setdefault(
+                tuple(sorted((r.above, r.below))), []).append(
+                    (r, _bbox(r.region)))
+        # spatial index of old relation regions, for direction()
+        rel_index: dict[tuple[int, int], list] = {}
+        for r in self.layer_relations:
+            rb = _bbox(r.region)
+            for gx in range(int(rb[0] // 10), int(rb[2] // 10) + 1):
+                for gy in range(int(rb[1] // 10),
+                                int(rb[3] // 10) + 1):
+                    rel_index.setdefault((gx, gy), []).append((r, rb))
+        new_boxes = [_bbox(p) for p in new_polys]
+        relations: list[LayerRelation] = []
+        pair_overlap: dict[tuple[int, int], list] = {}
+        for i in range(len(faces)):
+            for j in range(i + 1, len(faces)):
+                if not _bbox_overlap(new_boxes[i], new_boxes[j]):
+                    continue
+                inter = _intersection(new_polys[i], new_polys[j])
+                if not inter:
+                    continue
+                pair_overlap[(i, j)] = inter
+                if stayed[i] and stayed[j]:
+                    if ancestor[i] == ancestor[j]:
+                        continue
+                    rels = old_by_pair.get(tuple(sorted(
+                        (ancestor[i], ancestor[j]))), [])
+                    for r, _rb in rels:
+                        clipped = _intersection(r.region, inter)
+                        if clipped:
+                            above = i if r.above == ancestor[i] else j
+                            below = j if above == i else i
+                            relations.append(LayerRelation(
+                                above, below, tuple(clipped)))
+                    # No old relation: the pair was undecided
+                    # before and neither face moved, so it stays
+                    # undecided (list view breaks the tie).
+                elif stayed[i] != stayed[j]:
+                    moved, stay = (j, i) if stayed[i] else (i, j)
+                    relations.extend(self._moved_staying_relations(
+                        faces, new_polys, ancestor, stayed,
+                        old_by_pair, moved, stay, inter, rel_index))
+                else:
+                    relations.append(LayerRelation(j, i, tuple(inter)))
+        auto = self._auto_record_creases(
+            faces, new_polys, relations, pair_overlap, new_creases)
+        return tuple(relations), auto
+
+    def _moved_staying_relations(self, faces, new_polys, ancestor,
+                                 stayed, old_by_pair, moved, stay,
+                                 overlap, rel_index=None):
+        """Relations between a moved piece and a staying face over
+        their overlap, by local-stack insertion (see
+        _transition_relations)."""
+        staying = [k for k in range(len(faces)) if stayed[k]]
+        if staying and moved > max(staying):
+            return [LayerRelation(moved, stay, tuple(overlap))]
+        if staying and moved < min(staying):
+            return [LayerRelation(stay, moved, tuple(overlap))]
+        ob = _bbox(overlap)
+        stay_boxes = {k: _bbox(new_polys[k]) for k in staying}
+        staying = [k for k in staying
+                   if _bbox_overlap(stay_boxes[k], ob)]
+
+        def direction(pt):
+            # Local stack of the staying faces covering pt, bottom
+            # -> top, respecting the old relations there (list
+            # order breaks ties where relations are undecided).
+            # rank = stay's position in that stack; t = how many
+            # covering staying faces sit below the moved piece in
+            # list placement, i.e. the depth at which the operation
+            # inserts it into the local stack.  Moved is above stay
+            # iff rank < t.  Counting only decided-below faces for
+            # rank would be inconsistent when relations are
+            # incomplete (a face above stay could count fewer
+            # below-faces than stay), which produced point cycles
+            # in the crane's reverse step; the topological stack
+            # rank cannot.
+            covering = [k for k in staying
+                        if stay_boxes[k][0] - 1e-9 <= pt[0]
+                        <= stay_boxes[k][2] + 1e-9
+                        and stay_boxes[k][1] - 1e-9 <= pt[1]
+                        <= stay_boxes[k][3] + 1e-9
+                        and _point_in_poly(pt, new_polys[k])]
+            if stay not in covering:
+                covering.append(stay)
+            below_count = {k: 0 for k in covering}
+            above_of = {k: [] for k in covering}
+            by_ancestor: dict[int, list[int]] = {}
+            for k in covering:
+                by_ancestor.setdefault(ancestor[k], []).append(k)
+            if rel_index is not None:
+                candidates = rel_index.get(
+                    (int(pt[0] // 10), int(pt[1] // 10)), [])
+            else:
+                candidates = [(r, _bbox(r.region))
+                              for r in self.layer_relations]
+            seen_edges = set()
+            for r, rb in candidates:
+                if r.above not in by_ancestor \
+                        or r.below not in by_ancestor:
+                    continue
+                if not (rb[0] - 1e-9 <= pt[0] <= rb[2] + 1e-9
+                        and rb[1] - 1e-9 <= pt[1] <= rb[3] + 1e-9):
+                    continue
+                if not _point_in_poly(pt, r.region):
+                    continue
+                for lo in by_ancestor[r.below]:
+                    for hi in by_ancestor[r.above]:
+                        if lo != hi and (lo, hi) not in seen_edges:
+                            seen_edges.add((lo, hi))
+                            below_count[hi] += 1
+                            above_of[lo].append(hi)
+            stack = []
+            ready = sorted(k for k in covering
+                           if below_count[k] == 0)
+            while ready:
+                k = ready.pop(0)
+                stack.append(k)
+                for hi in above_of[k]:
+                    below_count[hi] -= 1
+                    if below_count[hi] == 0:
+                        ready.append(hi)
+                ready.sort()
+            if len(stack) != len(covering):
+                # old relations cycle at pt (should not happen for
+                # engine-derived states): fall back to list order
+                stack = sorted(covering)
+            rank = stack.index(stay)
+            t = sum(1 for k in covering if k < moved)
+            return moved if rank < t else stay
+        # Staying faces whose coverage can change the comparison:
+        # those overlapping the region where list position relative
+        # to the moved piece disagrees with local order relative
+        # to the staying face somewhere.  Subdivide by them (and
+        # by the old relation regions that decide that order).
+        splitters = []
+        for k in staying:
+            if k == stay:
+                continue
+            inter_k = _intersection(overlap, new_polys[k])
+            if not inter_k:
+                continue
+            rels = []
+            if ancestor[k] != ancestor[stay]:
+                rels = [r for r, rb in old_by_pair.get(tuple(sorted(
+                    (ancestor[k], ancestor[stay]))), [])
+                    if _bbox_overlap(rb, _bbox(inter_k))
+                    and _intersection(r.region, inter_k)]
+            below_possible = any(r.below == ancestor[k] for r in rels)
+            above_possible = any(r.above == ancestor[k] for r in rels)
+            if k < moved and not above_possible and rels:
+                continue        # always counted in both t and rank
+            if k > moved and not below_possible:
+                continue        # counted in neither
+            splitters.append(new_polys[k])
+            splitters.extend(r.region for r in rels)
+        cells = [overlap]
+        for poly in splitters:
+            pb = _bbox(poly)
+            split = []
+            for cell in cells:
+                if not _bbox_overlap(_bbox(cell), pb) or all(
+                        _point_in_poly(v, poly) for v in cell):
+                    split.append(cell)
+                    continue
+                inside = _intersection(cell, poly)
+                if not inside:
+                    split.append(cell)
+                    continue
+                outside = _subtract_convex(cell, poly)
+                if not outside:
+                    split.append(cell)
+                    continue
+                split.append(inside)
+                split.extend(outside)
+            cells = split
+            if len(cells) > 4096:
+                # Degenerate arrangement; fall back to one region
+                # decided at the overlap centroid rather than
+                # exploding.  Not reached by the shipped models.
+                cells = [overlap]
+                break
+        out = []
+        for cell in cells:
+            if _poly_area(cell) <= 1e-9:
+                continue
+            above = direction(_centroid(cell))
+            below = stay if above == moved else moved
+            out.append(LayerRelation(above, below, tuple(cell)))
+        return out
+
+    def _auto_record_creases(self, faces, new_polys, relations,
+                             pair_overlap, new_creases):
+        explicit = (new_creases[len(self.creases):]
+                    if new_creases[:len(self.creases)] == self.creases
+                    else ())
+        # Candidate hinge pairs share an original-sheet vertex.
+        by_vertex: dict[tuple[int, int], list[int]] = {}
+        for i, face in enumerate(faces):
+            for p in face.orig:
+                key = (round(p[0], 6), round(p[1], 6))
+                if i not in by_vertex.setdefault(key, []):
+                    by_vertex[key].append(i)
+        candidates = set()
+        for idxs in by_vertex.values():
+            for a in idxs:
+                for b in idxs:
+                    if a < b:
+                        candidates.add((a, b))
+        auto = []
+        recorded = list(new_creases)
+        for i, j in sorted(candidates):
+            inter = pair_overlap.get((i, j))
+            if not inter:
+                continue        # flat or disjoint: no folded hinge
+            seg = shared_edge(faces[i], faces[j])
+            if seg is None:
+                continue
+            p, q = (apply(faces[i].mat, seg[0]),
+                    apply(faces[i].mat, seg[1]))
+            p2, q2 = (apply(faces[j].mat, seg[0]),
+                      apply(faces[j].mat, seg[1]))
+            gap = min(max(math.dist(p, p2), math.dist(q, q2)),
+                      max(math.dist(p, q2), math.dist(q, p2)))
+            if gap > 1e-6:
+                continue        # bent hinge: history already spoke
+            ci, cj = _centroid(new_polys[i]), _centroid(new_polys[j])
+            si, sj = side_of(ci, p, q), side_of(cj, p, q)
+            if si * sj <= 0:
+                continue        # flat hinge (or centroid on edge)
+            cen = _centroid(inter)
+            hmid = ((p[0] + q[0]) / 2, (p[1] + q[1]) / 2)
+            above = _above_at(
+                relations, i, j,
+                (hmid[0] + 0.01 * (cen[0] - hmid[0]),
+                 hmid[1] + 0.01 * (cen[1] - hmid[1])))
+            upper = j if above is None else (i if above else j)
+            kind = ("VALLEY" if faces[upper].side == "BACK"
+                    else "MOUNTAIN")
+            if latest_crease_kind(seg, recorded) == kind:
+                continue
+            mid = ((seg[0][0] + seg[1][0]) / 2,
+                   (seg[0][1] + seg[1][1]) / 2)
+            if any(_point_on_segment(mid, a, b)
+                   for a, b, _k in explicit):
+                continue        # operation recorded it explicitly
+            auto.append((seg[0], seg[1], kind))
+            recorded.append(auto[-1])
+        return auto
     @classmethod
     def paper(cls, size=100.0):
         s = size
@@ -252,15 +829,11 @@ class FaceState:
             return set(range(k))
         if layers.startswith("AT"):
             px, py = (float(v) for v in layers[3:-1].split(","))
-            def contains(poly):
-                inside = False
-                for i in range(len(poly)):
-                    x1,y1 = poly[i]; x2,y2 = poly[(i+1)%len(poly)]
-                    if (y1>py)!=(y2>py) and px < (x2-x1)*(py-y1)/(y2-y1)+x1: inside = not inside
-                return inside
-            cand = [i for i,f in enumerate(self.faces) if contains(f.folded)]
-            if not cand: raise ValueError(f"no layer at ({px},{py})")
-            return {max(cand)}
+            # topmost in the local stack there (partial order),
+            # not the highest list index covering the point
+            stack = self.stack_at((px, py))
+            if not stack: raise ValueError(f"no layer at ({px},{py})")
+            return {stack[-1]}
         raise ValueError(f"bad LAYERS={layers}")
 
     @staticmethod
@@ -317,10 +890,9 @@ class FaceState:
                    key=lambda v: (v[0]*dx + v[1]*dy, v[0]*dy - v[1]*dx))
 
     def face_region_at(self, pt, which="TOP"):
-        cand = [i for i, f in enumerate(self.faces)
-                if self._contains(f.folded, pt)]
-        if not cand: raise ValueError(f"face_at: no face at {pt}")
-        i = max(cand) if which == "TOP" else min(cand)
+        stack = self.stack_at(pt)
+        if not stack: raise ValueError(f"face_at: no face at {pt}")
+        i = stack[-1] if which == "TOP" else stack[0]
         return ("SEL", "ORIG_REGION", [list(p) for p in self.faces[i].orig])
 
     def _select_layers(self, layers) -> set[int]:
@@ -347,8 +919,11 @@ class FaceState:
             if kind == "ALL": return set(range(len(self.faces)))
             if kind in ("FRONT_AT", "BACK_AT"):
                 pt, n = tuple(data[0]), int(data[1])
-                cand = [i for i, f in enumerate(self.faces)
-                        if self._contains(f.folded, pt)]
+                # the front/back bundle in the LOCAL stack at pt
+                # (partial order), not by global list position:
+                # in a woven state the list order at this point
+                # can be the reverse of the physical order
+                cand = self.stack_at(pt)
                 if not cand: raise ValueError(f"no layer at {pt}")
                 if n > len(cand):
                     raise ValueError(f"only {len(cand)} layers at {pt}, asked {n}")
@@ -373,8 +948,7 @@ class FaceState:
         if layers.startswith("AT(") and "):" in layers:
             pt = tuple(float(v) for v in layers[3:layers.index("):")].split(","))
             rest = layers[layers.index("):") + 2:]
-            cand = [i for i, f in enumerate(self.faces)
-                    if self._contains(f.folded, pt)]
+            cand = self.stack_at(pt)
             if not cand:
                 raise ValueError(f"fold_selected: no layer at {pt}")
             if rest.startswith("TOP"):
@@ -409,8 +983,51 @@ class FaceState:
             return sel
         raise ValueError(f"fold_selected: bad layer spec {layers!r}")
 
+    def _creases_with(self, sel, a, b, kind, base=None):
+        """Crease record plus the segment of line a-b inside each
+        selected face, in original-sheet coordinates.  kind is the
+        viewer-relative kind of the fold; the record stores the
+        sheet-relative kind per face (sheet_kind), because the
+        same viewer valley is a sheet mountain on a face showing
+        its back.  Folds record their crease so undo (unfold)
+        keeps it; see with_creases_from."""
+        recorded = list(self.creases if base is None else base)
+        for i in sorted(sel):
+            face = self.faces[i]
+            poly = face.folded
+            hits = []
+            for j in range(len(poly)):
+                e0, e1 = poly[j], poly[(j + 1) % len(poly)]
+                d0, d1 = side_of(e0, a, b), side_of(e1, a, b)
+                if abs(d0) < 1e-9:
+                    hits.append(e0)
+                if d0 * d1 < 0:
+                    t = d0 / (d0 - d1)
+                    hits.append((e0[0] + t * (e1[0] - e0[0]),
+                                 e0[1] + t * (e1[1] - e0[1])))
+            uniq = []
+            for p in hits:
+                if not any(math.dist(p, q) < 1e-7 for q in uniq):
+                    uniq.append(p)
+            d = (b[0] - a[0], b[1] - a[1])
+            uniq.sort(key=lambda p: (p[0] - a[0]) * d[0]
+                      + (p[1] - a[1]) * d[1])
+            inv = invert(face.mat)
+            for p, q in zip(uniq, uniq[1:]):
+                mid = ((p[0] + q[0]) / 2, (p[1] + q[1]) / 2)
+                if math.dist(p, q) > 1e-9 and self._contains(poly, mid):
+                    seg = (apply(inv, p), apply(inv, q),
+                           sheet_kind(kind, face.side))
+                    # append unless this is already the latest
+                    # recorded kind for the segment (a crease
+                    # refolded the other way must record again)
+                    if latest_crease_kind(seg, recorded) != seg[2]:
+                        recorded.append(seg)
+        return tuple(recorded)
+
     def fold_selected(self, a, b, src, kind="VALLEY", layers="ALL",
-                      place="TOP", insert_below=None, insert_above=None):
+                      place="TOP", insert_below=None, insert_above=None,
+                      record_crease=True):
         """Fold only the selected layers across crease a-b.
 
         The moving side is the side containing src.  Selected faces
@@ -516,9 +1133,12 @@ class FaceState:
         total = sum(area(f.folded) for f in faces)
         if abs(total - self.area) > 1e-6:
             raise ValueError(f"fold_selected: face area {total} != sheet area")
-        return self._spawn(faces)
+        creases = (self._creases_with(sel, a, b, kind)
+                   if record_crease else None)
+        return self._spawn(faces, creases=creases)
 
-    def tuck_into_pocket(self, a, b, src, dst, layers, pocket):
+    def tuck_into_pocket(self, a, b, src, dst, layers, pocket,
+                         kind="MOUNTAIN"):
         """Tuck a point into a pocket: fold the selected layers across
         crease a-b so src lands on dst, INSIDE the pocket formed by
         the pocket-selected faces (kabuto step 7: back point into the
@@ -528,9 +1148,28 @@ class FaceState:
         (2) pocket faces are not part of the moving selection,
         (3) the src->dst path enters the pocket union at a mouth
             point strictly between src and dst, and travels inside
-            the pocket for a stretch after the mouth,
+            the pocket for a stretch after the mouth -- OR the
+            mouth-corner case below,
         (4) dst ends up hidden under staying faces (inside the
             model), not exposed on top of the front.
+
+        Mouth-corner tuck (balloon: the top flap tip folds to the
+        centre, which is a corner of the side-flap pocket, and
+        stops there): dst coincides with a vertex of the pocket
+        polygon, the path reaches the pocket only at dst, and the
+        folded piece shares exactly the pocket edge incident to
+        dst (the mouth edge) while lying on the opposite side of
+        that edge from the pocket interior.  The tip locks under
+        the pocket wall at its corner instead of travelling
+        inside.  The back wall is then the topmost face below the
+        pocket wall that is hinged to a pocket face and covers a
+        point just inside the pocket near dst; it may be the
+        staying piece of the moving face itself (balloon: the
+        pocket interior is between the side flap and the staying
+        part of the top flap).  The arrow head stops at the
+        midpoint of the mouth edge and the hidden dashed line runs
+        along the mouth edge to dst, so the diagram reads as
+        inserting under that edge to its corner.
         Moved pieces are inserted into the pocket INTERIOR: below
         the pocket front-wall faces and immediately above the
         pocket back wall.  The back wall is the face the pocket
@@ -593,10 +1232,6 @@ class FaceState:
             if in_pocket((src[0] + tm * d[0], src[1] + tm * d[1])):
                 mouth_t = t0
                 break
-        if mouth_t is None or not (0 < mouth_t < 1):
-            raise ValueError("tuck_into_pocket: src->dst path never "
-                             "enters the pocket (no pocket mouth)")
-        mouth = (src[0] + mouth_t * d[0], src[1] + mouth_t * d[1])
         # visible crease: parts of a-b not covered by pocket faces
         cd = (b[0] - a[0], b[1] - a[1])
         cts = [0.0, 1.0]
@@ -619,6 +1254,11 @@ class FaceState:
                 crease_segments.append(
                     ((a[0] + t0 * cd[0], a[1] + t0 * cd[1]),
                      (a[0] + t1 * cd[0], a[1] + t1 * cd[1])))
+        if mouth_t is None or not (0 < mouth_t < 1):
+            return self._tuck_mouth_corner(
+                a, b, src, dst, layers, sel, pocket_sel, pocket_polys,
+                crease_segments, kind)
+        mouth = (src[0] + mouth_t * d[0], src[1] + mouth_t * d[1])
         # pocket back wall: the face the pocket flap is hinged
         # to -- a non-pocket, non-moving face sharing an
         # original-sheet edge with a pocket face and covering a
@@ -629,20 +1269,22 @@ class FaceState:
         # piece then covers it -- kabuto centre seam.)
         t_in = mouth_t + 0.25 * (1 - mouth_t)
         inside_pt = (src[0] + t_in * d[0], src[1] + t_in * d[1])
-        back_wall = None
-        for i, f in enumerate(self.faces):
-            if i in pocket_sel or i in sel:
-                continue
-            if not self._contains(f.folded, inside_pt):
-                continue
-            if any(shared_edge(f, self.faces[j]) is not None
-                   for j in pocket_sel):
-                back_wall = i
+        # among hinged candidates, the highest in the LOCAL stack
+        # inside the mouth (partial order), not the last in list
+        stack = self.stack_at(inside_pt)
+        candidates = [i for i, f in enumerate(self.faces)
+                      if i not in pocket_sel and i not in sel
+                      and self._contains(f.folded, inside_pt)
+                      and any(shared_edge(f, self.faces[j]) is not None
+                              for j in pocket_sel)]
+        back_wall = (max(candidates, key=lambda i: stack.index(i)
+                         if i in stack else -1)
+                     if candidates else None)
         if back_wall is None:
             raise ValueError("tuck_into_pocket: no pocket back wall "
                              "inside the mouth (pocket flap is not "
                              "hinged to a face covering the interior)")
-        state = self.fold_selected(a, b, src, "MOUNTAIN", layers,
+        state = self.fold_selected(a, b, src, kind, layers,
                                    insert_below=pocket_sel,
                                    insert_above=back_wall)
         # dst must be hidden: some staying face above the tucked
@@ -659,6 +1301,137 @@ class FaceState:
                 "crease_segments": crease_segments}
         return state, info
 
+    def _tuck_mouth_corner(self, a, b, src, dst, layers, sel,
+                           pocket_sel, pocket_polys, crease_segments,
+                           kind="MOUNTAIN"):
+        """Mouth-corner case of tuck_into_pocket (see its docstring):
+        dst is a pocket vertex, the folded piece shares the mouth
+        edge incident to dst and lies opposite the pocket interior
+        across it.  Anything else is the old error: no pocket
+        mouth, tucking into air."""
+        def fail(why):
+            raise ValueError(
+                "tuck_into_pocket: src->dst path never enters the "
+                f"pocket (no pocket mouth); mouth-corner tuck also "
+                f"fails: {why}")
+        # dst must be a vertex of a pocket polygon
+        pocket_at_dst = [poly for poly in pocket_polys
+                         if any(math.dist(p, dst) < 1e-6 for p in poly)]
+        if not pocket_at_dst:
+            fail("dst is not a corner of the pocket")
+        # folded moved pieces: split selected faces by the crease
+        # and reflect the src-side pieces, as fold_selected does
+        refl = reflect_mat(a, b)
+        moved_polys = []
+        for i in sorted(sel):
+            face = self.faces[i]
+            inv = invert(face.mat)
+            la, lb = apply(inv, a), apply(inv, b)
+            for keep_pos in (True, False):
+                part = clip(face.orig, la, lb, keep_pos)
+                if not part:
+                    continue
+                nf = Face(part, face.mat)
+                cen = (sum(p[0] for p in nf.folded) / len(part),
+                       sum(p[1] for p in nf.folded) / len(part))
+                if (side_of(cen, a, b) > 0) == (side_of(src, a, b) > 0):
+                    moved_polys.append(
+                        Face(part, compose(refl, face.mat)).folded)
+        if not moved_polys:
+            fail("fold moves nothing")
+        if not any(any(math.dist(p, dst) < 1e-6 for p in poly)
+                   for poly in moved_polys):
+            fail("folded piece does not reach dst")
+        # mouth edge: a pocket edge incident to dst that is also an
+        # edge of a folded moved piece, with the pocket interior
+        # and the moved piece on opposite sides of it
+        mouth_edge = None
+        for poly in pocket_at_dst:
+            cen_p = (sum(p[0] for p in poly) / len(poly),
+                     sum(p[1] for p in poly) / len(poly))
+            for i in range(len(poly)):
+                e0, e1 = poly[i], poly[(i + 1) % len(poly)]
+                if min(math.dist(e0, dst), math.dist(e1, dst)) > 1e-6:
+                    continue
+                if math.dist(e0, e1) < 1e-9:
+                    continue
+                for mp in moved_polys:
+                    cen_m = (sum(p[0] for p in mp) / len(mp),
+                             sum(p[1] for p in mp) / len(mp))
+                    shared = all(
+                        any(math.dist(p, q) < 1e-6 for q in mp)
+                        for p in (e0, e1))
+                    if not shared:
+                        continue
+                    if side_of(cen_p, e0, e1) * side_of(cen_m, e0, e1) < 0:
+                        if (mouth_edge is None
+                                or math.dist(e0, e1)
+                                > math.dist(*mouth_edge)):
+                            mouth_edge = (e0, e1)
+        if mouth_edge is None:
+            fail("folded piece shares no mouth edge with the pocket "
+                 "at dst (tip does not lock under the pocket wall)")
+        # back wall: topmost face below the pocket wall, hinged to
+        # a pocket face, covering a point just inside the pocket
+        # near dst.  The moving face's staying piece counts: the
+        # pocket interior can be between the pocket wall and it.
+        poly = pocket_at_dst[0]
+        cen_p = (sum(p[0] for p in poly) / len(poly),
+                 sum(p[1] for p in poly) / len(poly))
+        inside_pt = (dst[0] + 0.1 * (cen_p[0] - dst[0]),
+                     dst[1] + 0.1 * (cen_p[1] - dst[1]))
+        stack = self.stack_at(inside_pt)
+        candidates = [i for i, f in enumerate(self.faces)
+                      if i not in pocket_sel and i < min(pocket_sel)
+                      and self._contains(f.folded, inside_pt)
+                      and any(shared_edge(f, self.faces[j]) is not None
+                              for j in pocket_sel)]
+        back_wall = (max(candidates, key=lambda i: stack.index(i)
+                         if i in stack else -1)
+                     if candidates else None)
+        if back_wall is None:
+            fail("no pocket back wall hinged to the pocket wall "
+                 "below it near dst")
+        state = self.fold_selected(a, b, src, kind, layers,
+                                   insert_below=pocket_sel,
+                                   insert_above=back_wall)
+        # the pocket wall must end up in front of the tucked piece:
+        # tucked pieces are the ones with a vertex at dst that are
+        # not pocket faces; identify them by orig polygons of the
+        # moved pieces computed above
+        moved_orig = []
+        for i in sorted(sel):
+            face = self.faces[i]
+            inv = invert(face.mat)
+            la, lb = apply(inv, a), apply(inv, b)
+            for keep_pos in (True, False):
+                part = clip(face.orig, la, lb, keep_pos)
+                if not part:
+                    continue
+                nf = Face(part, face.mat)
+                cen = (sum(p[0] for p in nf.folded) / len(part),
+                       sum(p[1] for p in nf.folded) / len(part))
+                if (side_of(cen, a, b) > 0) == (side_of(src, a, b) > 0):
+                    moved_orig.append(part)
+        tucked_idx = [i for i, f in enumerate(state.faces)
+                      if any(len(f.orig) == len(part) and all(
+                          any(math.dist(p, q) < 1e-6 for q in part)
+                          for p in f.orig) for part in moved_orig)]
+        pocket_orig = [self.faces[j].orig for j in pocket_sel]
+        pocket_idx = [i for i, f in enumerate(state.faces)
+                      if any(len(f.orig) == len(part) and all(
+                          any(math.dist(p, q) < 1e-6 for q in part)
+                          for p in f.orig) for part in pocket_orig)]
+        if not tucked_idx or not pocket_idx or \
+                max(tucked_idx) > min(pocket_idx):
+            fail("pocket wall does not cover the tucked piece "
+                 "after insertion")
+        mouth = ((mouth_edge[0][0] + mouth_edge[1][0]) / 2,
+                 (mouth_edge[0][1] + mouth_edge[1][1]) / 2)
+        info = {"mouth": mouth, "hidden_dst": dst,
+                "crease_segments": crease_segments,
+                "mouth_edge": mouth_edge}
+        return state, info
 
     def split_line(self, a, b, layers="ALL"):
         """Split faces along a line without moving anything (crease)."""
@@ -673,6 +1446,411 @@ class FaceState:
                 part = clip(face.orig, la, lb, keep_pos)
                 if part: out.append(Face(part, face.mat))
         return self._spawn(out)
+
+    def line_segment_on_paper(self, a, b):
+        """Farthest pair of points where line a-b meets the paper
+        union: the crease segment to draw for a precrease."""
+        a, b = tuple(map(float, a)), tuple(map(float, b))
+        pts = []
+        for face in self.faces:
+            poly = face.folded
+            for i in range(len(poly)):
+                e0, e1 = poly[i], poly[(i + 1) % len(poly)]
+                if abs(side_of(e0, a, b)) < 1e-9:
+                    pts.append(e0)
+                d0, d1 = side_of(e0, a, b), side_of(e1, a, b)
+                if d0 * d1 < 0:
+                    t = d0 / (d0 - d1)
+                    pts.append((e0[0] + t * (e1[0] - e0[0]),
+                                e0[1] + t * (e1[1] - e0[1])))
+        if len(pts) < 2:
+            raise ValueError("crease line does not lie on the paper")
+        p, q = max(((p, q) for p in pts for q in pts),
+                   key=lambda pq: math.dist(*pq))
+        if math.dist(p, q) < 1e-9:
+            raise ValueError("crease line does not lie on the paper")
+        return p, q
+
+    def precrease_line(self, a, b, kind="VALLEY", layers="ALL"):
+        """Make a crease along line a-b and unfold: the shape does
+        not change, but faces are split along the crease and the
+        crease (original-sheet segment + valley/mountain kind) is
+        recorded in the state.  The subdivision and the record
+        survive later operations, so a collapse that needs the
+        crease can check it instead of trusting the program.
+        This is the semantics the old fold-then-undo lacked: undo
+        restored the pre-fold state and the crease vanished."""
+        if kind not in ("VALLEY", "MOUNTAIN"):
+            raise ValueError(f"precrease: kind must be VALLEY or "
+                             f"MOUNTAIN, got {kind!r}")
+        a, b = tuple(map(float, a)), tuple(map(float, b))
+        if math.dist(a, b) < 1e-9:
+            raise ValueError("precrease: degenerate crease line")
+        self.line_segment_on_paper(a, b)  # crease must lie on paper
+        sel = self._select_layers(layers)
+        out, recorded = [], list(self.creases)
+        for i, face in enumerate(self.faces):
+            if i not in sel:
+                out.append(face)
+                continue
+            inv = invert(face.mat)
+            la, lb = apply(inv, a), apply(inv, b)
+            for keep_pos in (True, False):
+                part = clip(face.orig, la, lb, keep_pos)
+                if part and area(part) > 1e-9:
+                    out.append(Face(part, face.mat))
+            # record the crease segment inside this face, in
+            # original-sheet coordinates
+            poly = face.folded
+            hits = []
+            for j in range(len(poly)):
+                e0, e1 = poly[j], poly[(j + 1) % len(poly)]
+                d0, d1 = side_of(e0, a, b), side_of(e1, a, b)
+                if abs(d0) < 1e-9:
+                    hits.append(e0)
+                if d0 * d1 < 0:
+                    t = d0 / (d0 - d1)
+                    hits.append((e0[0] + t * (e1[0] - e0[0]),
+                                 e0[1] + t * (e1[1] - e0[1])))
+            uniq = []
+            for p in hits:
+                if not any(math.dist(p, q) < 1e-7 for q in uniq):
+                    uniq.append(p)
+            d = (b[0] - a[0], b[1] - a[1])
+            uniq.sort(key=lambda p: (p[0] - a[0]) * d[0]
+                      + (p[1] - a[1]) * d[1])
+            for p, q in zip(uniq, uniq[1:]):
+                mid = ((p[0] + q[0]) / 2, (p[1] + q[1]) / 2)
+                if math.dist(p, q) > 1e-9 and self._contains(poly, mid):
+                    seg = (apply(inv, p), apply(inv, q),
+                           sheet_kind(kind, face.side))
+                    # append unless this is already the latest
+                    # recorded kind for the segment (a crease
+                    # refolded the other way must record again)
+                    if latest_crease_kind(seg, recorded) != seg[2]:
+                        recorded.append(seg)
+        total = sum(area(f.folded) for f in out)
+        if abs(total - self.area) > 1e-6:
+            raise ValueError(f"precrease: face area {total} != sheet area")
+        return self._spawn(out, creases=tuple(recorded))
+
+    def precrease(self, src, dst, kind="VALLEY", layers="ALL"):
+        """Fold src to dst to make the crease, then unfold (one
+        diagram step).  State afterwards is the same shape with
+        faces split along the crease and the crease recorded;
+        see precrease_line."""
+        src, dst = tuple(map(float, src)), tuple(map(float, dst))
+        if math.dist(src, dst) < 1e-9:
+            raise ValueError("precrease: src and dst coincide")
+        for label, pt in (("src", src), ("dst", dst)):
+            if not any(self._contains(f.folded, pt) for f in self.faces):
+                raise ValueError(f"precrease: {label} {pt} is not "
+                                 "on the paper")
+        mid = ((src[0] + dst[0]) / 2, (src[1] + dst[1]) / 2)
+        d = (dst[0] - src[0], dst[1] - src[1])
+        a = (mid[0] - d[1], mid[1] + d[0])
+        b = (mid[0] + d[1], mid[1] - d[0])
+        return self.precrease_line(a, b, kind, layers)
+
+    def with_creases_from(self, other):
+        """This state, but with faces split along the crease lines
+        recorded in other (original-sheet lines) and those creases
+        merged into the record.  undo() uses this so unfolding a
+        fold keeps the creases the fold made, as face subdivision,
+        instead of restoring a crease-free sheet.  Splitting is by
+        the infinite crease line: for a full-width precrease that
+        is exact; a partial crease may subdivide extra faces along
+        its line extension, which changes no geometry but can
+        change later face-count layer selections."""
+        faces = list(self.faces)
+        for oa, ob, _kind in other.creases:
+            out = []
+            for face in faces:
+                for keep_pos in (True, False):
+                    part = clip(face.orig, oa, ob, keep_pos)
+                    if part and area(part) > 1e-9:
+                        out.append(Face(part, face.mat))
+            faces = out
+        recorded = list(self.creases)
+        for seg in other.creases:
+            if seg not in recorded:
+                recorded.append(seg)
+        return self._spawn(faces, creases=tuple(recorded))
+
+    def collapse_waterbomb(self, apex, left, right):
+        """Collapse a precreased square sheet into the waterbomb
+        base (balloon): apex is the sheet centre, left/right are
+        two adjacent sheet corners (the base corners of the
+        resulting triangle), the other two corners fold down to
+        left/right and the side midpoints meet at the base
+        midpoint.  Face-graph rewrite, not an outline morph:
+
+        - The current state must be the flat square sheet (one
+          layer, all faces with the same transform), subdivided
+          by both diagonals and the midline parallel to the base
+          into the six regions below; a face crossing a region
+          boundary means a precrease is missing and raises.
+        - Recorded creases must cover both diagonals with one
+          kind and the midline with the opposite kind (Maekawa at
+          the centre: 4 diagonal segments against 2 midline
+          segments).  Diagonals VALLEY + midline MOUNTAIN puts
+          the base-side wall group in front; the opposite
+          assignment puts the far-side group in front.
+        - Each region maps rigidly: the two big triangles
+          (base-side and far-side) onto the whole waterbomb
+          triangle, the four small triangles onto its left/right
+          halves.  Layer order bottom->top: back small triangles,
+          back big triangle, front big triangle, front small
+          triangles, so each front flap (small triangle over the
+          big triangle's corner) can fold up first, and the back
+          flaps are the bottom layers.
+        Area, rigidity and hinge coincidence/bending are checked;
+        a torn hinge raises instead of producing a plausible
+        triangle."""
+        apex, left, right = (tuple(map(float, p))
+                             for p in (apex, left, right))
+        s = math.dist(left, right)
+        if s <= 0 or abs(self.area - s * s) > 1e-6:
+            raise ValueError("collapse_waterbomb: base left-right "
+                             "must be the side of the square sheet")
+        base_mid = ((left[0] + right[0]) / 2, (left[1] + right[1]) / 2)
+        if abs(math.dist(apex, base_mid) - s / 2) > 1e-6 or \
+                abs(math.dist(apex, left) - s / math.sqrt(2)) > 1e-6 or \
+                abs(math.dist(apex, right) - s / math.sqrt(2)) > 1e-6:
+            raise ValueError("collapse_waterbomb: apex must be the "
+                             "sheet centre (distance side/2 from the "
+                             "base midpoint, side/sqrt(2) from the "
+                             "base corners)")
+        far_left = (left[0] + 2 * (apex[0] - base_mid[0]),
+                    left[1] + 2 * (apex[1] - base_mid[1]))
+        far_right = (right[0] + 2 * (apex[0] - base_mid[0]),
+                     right[1] + 2 * (apex[1] - base_mid[1]))
+        mid_left = ((left[0] + far_left[0]) / 2,
+                    (left[1] + far_left[1]) / 2)
+        mid_right = ((right[0] + far_right[0]) / 2,
+                     (right[1] + far_right[1]) / 2)
+        if any(max(abs(f.mat[k] - self.faces[0].mat[k])
+                   for k in range(6)) > 1e-9 for f in self.faces):
+            raise ValueError("collapse_waterbomb: sheet is not flat "
+                             "(faces do not share one transform); "
+                             "precrease and unfold first")
+        # crease kinds, converted to original-sheet segments via
+        # the common flat transform
+        inv = invert(self.faces[0].mat)
+        def orig_seg(p, q):
+            return (apply(inv, p), apply(inv, q))
+        diag_segs = [orig_seg(apex, c) for c in
+                     (left, right, far_left, far_right)]
+        mid_segs = [orig_seg(mid_left, apex), orig_seg(apex, mid_right)]
+        # records are sheet-relative; covering_kind returns the
+        # sheet kind, converted to viewer kind below for the
+        # front-group decision and the diagram arrow
+        def covering_kind(segs):
+            for kind in ("VALLEY", "MOUNTAIN"):
+                if all(_latest_kind_covers(seg, self.creases, kind)
+                       for seg in segs):
+                    return kind
+            return None
+        diag_kind = covering_kind(diag_segs)
+        mid_kind = covering_kind(mid_segs)
+        if diag_kind is None:
+            raise ValueError("collapse_waterbomb: both diagonals "
+                             "must be precreased with one kind "
+                             "(precrease() them first)")
+        if mid_kind is None:
+            raise ValueError("collapse_waterbomb: the midline "
+                             "parallel to the base must be "
+                             "precreased (precrease() it first)")
+        if diag_kind == mid_kind:
+            raise ValueError("collapse_waterbomb: diagonals and "
+                             "midline must have opposite kinds "
+                             f"(both are {diag_kind}); that crease "
+                             "pattern does not collapse flat")
+        side = self.faces[0].side
+        diag_viewer = sheet_kind(diag_kind, side)
+        mid_viewer = sheet_kind(mid_kind, side)
+        front_group = "base" if diag_viewer == "VALLEY" else "far"
+        # (group, category, region triangle, target triangle)
+        regions = [
+            ("base", "big", [apex, left, right],
+             [apex, left, right]),
+            ("far", "big", [apex, far_left, far_right],
+             [apex, left, right]),
+            ("base", "small", [apex, mid_left, left],
+             [apex, base_mid, left]),
+            ("base", "small", [apex, right, mid_right],
+             [apex, right, base_mid]),
+            ("far", "small", [apex, far_left, mid_left],
+             [apex, left, base_mid]),
+            ("far", "small", [apex, mid_right, far_right],
+             [apex, base_mid, right]),
+        ]
+        buckets = {(g, c): [] for g in ("base", "far")
+                   for c in ("big", "small")}
+        region_area = [0.0] * len(regions)
+        for face in self.faces:
+            cen = (sum(p[0] for p in face.folded) / len(face.folded),
+                   sum(p[1] for p in face.folded) / len(face.folded))
+            hit = None
+            for ri, (_g, _c, tri, _t) in enumerate(regions):
+                if self._contains(tri, cen):
+                    hit = ri
+                    break
+            if hit is None:
+                raise ValueError("collapse_waterbomb: face outside "
+                                 "the square sheet")
+            group, cat, tri, target = regions[hit]
+            if not all(self._contains(tri, p) for p in face.folded):
+                raise ValueError(
+                    "collapse_waterbomb: a face crosses a diagonal "
+                    "or midline boundary; precrease both diagonals "
+                    "and the midline before collapsing")
+            region_area[hit] += area(face.folded)
+            buckets[(group, cat)].append(
+                Face(face.orig,
+                     compose(_affine_map(tri, target), face.mat)))
+        for ri, (_g, cat, _tri, _t) in enumerate(regions):
+            expected = s * s / 4 if cat == "big" else s * s / 8
+            if abs(region_area[ri] - expected) > 1e-6:
+                raise ValueError(
+                    "collapse_waterbomb: precrease regions do not "
+                    f"cover the sheet (region {ri} area "
+                    f"{region_area[ri]} != {expected})")
+        back_group = "far" if front_group == "base" else "base"
+        faces = (buckets[(back_group, "small")]
+                 + buckets[(back_group, "big")]
+                 + buckets[(front_group, "big")]
+                 + buckets[(front_group, "small")])
+        _check_state(faces, math.sqrt(self.area),
+                     "collapse_waterbomb")
+        info = {"far_left": far_left, "far_right": far_right,
+                "mid_left": mid_left, "mid_right": mid_right,
+                "base_mid": base_mid, "midline_kind": mid_viewer,
+                "diagonal_kind": diag_viewer}
+        return self._spawn(faces), info
+
+    def open_pocket_squash(self, apex, left, right, front_wall):
+        """Open a pocket and squash it flat into a square (boat:
+        hat -> square, then triangle -> smaller square).  The
+        pocket outline is the right-isosceles triangle
+        apex/left/right (right angle at apex); opening it brings
+        left and right together at the new bottom point B on the
+        apex->base-midpoint axis at distance |apex-left| from
+        apex, and the base midpoint splits to the square's side
+        points NL/NR.  This is the general operation
+        collapse_pocket is not: that one squashes one flap of a
+        preliminary base, this one opens the whole pocket, whose
+        two walls each fold in half along the axis and land on
+        opposite halves of the square.
+
+        front_wall names the front wall group (a layer selector,
+        or "TOP_HALF"/"BOTTOM_HALF" for the stack half by area):
+        which faces form which wall is physical information the
+        outline does not carry -- hinge coincidence alone does
+        not determine it, because several hinges land on the same
+        segment whichever half their face goes to -- so the
+        program names the wall, as tuck_into_pocket names the
+        pocket, and the engine checks it: the front wall must be
+        exactly half the sheet area, every face is split by the
+        axis and mapped rigidly (front wall to the NR half, back
+        wall to the NL half), every resulting vertex lies in the
+        square, and area/hinge checks pass or it raises.
+
+        Layer order: right-side pieces first (reverse stack
+        order), then left-side pieces (reverse stack order), so
+        the left-side pieces form the front flap that folds up
+        next and the right-side pieces the back flap.  Returns
+        (new_state, info) with B/NL/NR for the diagram arrows
+        (left and right corners travel to B)."""
+        apex, left, right = (tuple(map(float, p))
+                             for p in (apex, left, right))
+        L = math.dist(apex, left)
+        if L <= 0 or abs(math.dist(apex, right) - L) > 1e-6 or \
+                abs(math.dist(left, right) - L * math.sqrt(2)) > 1e-6:
+            raise ValueError("open_pocket_squash: apex/left/right "
+                             "must form a right-isosceles triangle "
+                             "(right angle at apex)")
+        for label, pt in (("apex", apex), ("left", left),
+                          ("right", right)):
+            if not any(math.dist(p, pt) < 1e-6
+                       for f in self.faces for p in f.folded):
+                raise ValueError(f"open_pocket_squash: {label} {pt} "
+                                 "is not a vertex of the model")
+        M = ((left[0] + right[0]) / 2, (left[1] + right[1]) / 2)
+        u = (M[0] - apex[0], M[1] - apex[1])
+        n = math.hypot(*u)
+        u = (u[0] / n, u[1] / n)
+        B = (apex[0] + u[0] * L, apex[1] + u[1] * L)
+        mid = ((apex[0] + B[0]) / 2, (apex[1] + B[1]) / 2)
+        perp = (-u[1], u[0])
+        if (right[0] - mid[0]) * perp[0] + \
+                (right[1] - mid[1]) * perp[1] < 0:
+            perp = (-perp[0], -perp[1])
+        NR = (mid[0] + perp[0] * L / 2, mid[1] + perp[1] * L / 2)
+        NL = (mid[0] - perp[0] * L / 2, mid[1] - perp[1] * L / 2)
+        if front_wall in ("TOP_HALF", "BOTTOM_HALF"):
+            order = (range(len(self.faces) - 1, -1, -1)
+                     if front_wall == "TOP_HALF"
+                     else range(len(self.faces)))
+            front_sel, total = set(), 0.0
+            for i in order:
+                if total >= self.area / 2 - 1e-6:
+                    break
+                front_sel.add(i)
+                total += area(self.faces[i].folded)
+            if abs(total - self.area / 2) > 1e-6:
+                raise ValueError(
+                    f"open_pocket_squash: {front_wall} is not "
+                    "exactly half the sheet area")
+        else:
+            front_sel = self._select_layers(front_wall)
+            total = sum(area(self.faces[i].folded) for i in front_sel)
+            if abs(total - self.area / 2) > 1e-6:
+                raise ValueError(
+                    "open_pocket_squash: front wall must be exactly "
+                    f"half the sheet area (got {total} of "
+                    f"{self.area}); name the whole pocket wall")
+        maps = {}
+        for is_front, X in ((True, NR), (False, NL)):
+            maps[(is_front, "L")] = _affine_map(
+                [apex, left, M], [apex, B, X])
+            maps[(is_front, "R")] = _affine_map(
+                [apex, right, M], [apex, B, X])
+        left_pieces, right_pieces = [], []
+        for i, face in enumerate(self.faces):
+            inv = invert(face.mat)
+            la, lb = apply(inv, apex), apply(inv, M)
+            for keep_pos in (True, False):
+                part = clip(face.orig, la, lb, keep_pos)
+                if not part or area(part) < 1e-9:
+                    continue
+                nf = Face(part, face.mat)
+                cen = (sum(p[0] for p in nf.folded) / len(part),
+                       sum(p[1] for p in nf.folded) / len(part))
+                s = (cen[0] - apex[0]) * u[1] - (cen[1] - apex[1]) * u[0]
+                sl = (left[0] - apex[0]) * u[1] - \
+                    (left[1] - apex[1]) * u[0]
+                if abs(s) < 1e-9:
+                    continue
+                side = "L" if s * sl > 0 else "R"
+                piece = Face(part, compose(
+                    maps[(i in front_sel, side)], face.mat))
+                (left_pieces if side == "L"
+                 else right_pieces).append(piece)
+        faces = right_pieces[::-1] + left_pieces[::-1]
+        square = [apex, NR, B, NL]
+        for f in faces:
+            for p in f.folded:
+                if not self._contains(square, p):
+                    raise ValueError(
+                        "open_pocket_squash: a piece lands outside "
+                        "the square; the named front wall is not a "
+                        "pocket wall of this triangle")
+        _check_state(faces, math.sqrt(self.area),
+                     "open_pocket_squash")
+        info = {"bottom": B, "left_point": NL, "right_point": NR,
+                "base_mid": M}
+        return self._spawn(faces), info
 
     def fold_line(self, a, b, move_positive, kind="VALLEY", layers="ALL", place="AUTO", allow_bend=False):
         sel = self._select(layers)
@@ -722,7 +1900,8 @@ class FaceState:
         elif place == "INSIDE": faces = stay[:-1] + moved[::-1] + stay[-1:] if stay else moved
         elif kind == "VALLEY": faces = stay + moved[::-1]
         else: faces = moved + stay
-        return self._spawn(faces)
+        return self._spawn(faces,
+                           creases=self._creases_with(sel, a, b, kind))
 
     def squash_pocket(self, apex, corner, inside):
         """Open a pocket flap and squash it flat: the top layer of the flap
@@ -975,9 +2154,12 @@ class FaceState:
                     stay.append(nf)
         if not moved:
             raise ValueError("reverse_point: nothing moved")
-        # tuck inside: middle of the stack
+        # tuck inside: middle of the stack; the crease is a
+        # viewer valley on each point face (sheet kind per face)
         k = len(stay)//2
-        return self._spawn(stay[:k] + moved[::-1] + stay[k:])
+        return self._spawn(stay[:k] + moved[::-1] + stay[k:],
+                           creases=self._creases_with(sel, a, b,
+                                                      "VALLEY"))
 
     def narrow_lower_point(self, left, right, bottom, axis, which="TOP_HALF"):
         """Fold the lower edges of a bird base to the centre line
@@ -1007,7 +2189,7 @@ class FaceState:
         and hinge coincidence/bending are checked; a torn hinge
         raises instead of producing a plausible outline."""
         L, R, B = (tuple(map(float, p)) for p in (left, right, bottom))
-        dst, _, _ = narrow_lower_geometry(L, R, B, axis)
+        dst, crease_l, crease_r = narrow_lower_geometry(L, R, B, axis)
         wide = [i for i, f in enumerate(self.faces)
                 if any(math.dist(p, L) < 1e-6 or math.dist(p, R) < 1e-6
                         for p in f.folded)]
@@ -1078,7 +2260,16 @@ class FaceState:
                     raise ValueError(
                         f"narrow_lower: hinge between faces {i} and {j} "
                         f"would tear (shared edge lands {dist:.3f} apart)")
-        return self._spawn(faces)
+        # record both creases: viewer valley folds to the centre
+        # line (sheet kind per face, so the back side after
+        # turn_over records the opposite sheet kind)
+        sel_l = {i for i in sel if any(
+            math.dist(p, L) < 1e-6 for p in self.faces[i].folded)}
+        sel_r = sel - sel_l
+        creases = self._creases_with(sel_l, B, crease_l, "VALLEY")
+        creases = self._creases_with(sel_r, B, crease_r, "VALLEY",
+                                     base=creases)
+        return self._spawn(faces, creases=creases)
 
     def point_groups(self, src):
         """Faces forming each distinct point whose tip is at src,
@@ -1145,12 +2336,17 @@ class FaceState:
         inside that circle puts the crease below the base and
         leaves a dangling stump under the body.
 
-        Layer order: the staying base pieces go behind the unmoved
-        body faces (the point base folds inside the body, so its
-        outline must not draw over the wing triangle), and the
-        moved neck/tail pieces are tucked into the middle of the
-        unmoved stack, i.e. between the front and back wing layers
-        -- inside the body, as an inside reverse requires.  No face
+        Layer order: in the list view the staying base pieces go
+        behind the unmoved body faces and the moved neck/tail
+        pieces into the middle of the unmoved stack, but the
+        relations are what matter (SPEC section 19): stump and
+        body faces do not move, so their local relations are
+        preserved exactly, and the moved pieces are inserted into
+        the local stack at their landing place -- between the
+        front and back wing layers there, as an inside reverse
+        requires.  The crease is recorded per point face (viewer
+        valley for INSIDE, mountain for OUTSIDE; sheet kind per
+        face).  No face
         is stretched; area conservation and hinge coincidence /
         bending are checked and a torn hinge raises."""
         groups = self.point_groups(src)
@@ -1238,14 +2434,300 @@ class FaceState:
                     raise ValueError(
                         f"reverse_points: hinge between faces {i} and {j} "
                         f"would tear (shared edge lands {dist:.3f} apart)")
-        return self._spawn(faces)
+        kind = "VALLEY" if place == "INSIDE" else "MOUNTAIN"
+        creases = self.creases
+        for dst in dict.fromkeys(assign.values()):
+            sel = {i for i, d in assign.items() if d == dst}
+            mid = ((src[0] + dst[0]) / 2, (src[1] + dst[1]) / 2)
+            d = (dst[0] - src[0], dst[1] - src[1])
+            a = (mid[0] - d[1], mid[1] + d[0])
+            b = (mid[0] + d[1], mid[1] - d[0])
+            creases = self._creases_with(sel, a, b, kind,
+                                         base=creases)
+        return self._spawn(faces, creases=creases)
+
+    def sink_closed(self, tip, dst):
+        """Closed sink: push a closed point inside the model without
+        opening the layers, so they stay overlapped and locked.
+
+        Reference form (preliminary-base sink, the textbook closed
+        sink): the closed corner of the square base -- the sheet
+        centre, where every face meets -- is pushed inside to the
+        open corner along the crease joining the two side points.
+        The crease is marked first (fold the corner down, unfold),
+        then the corner is pushed in without opening it; the layers
+        remain overlapped and cannot be reopened, unlike the open
+        sink, where the layers are spread so they do not overlap
+        and the point can be reopened.
+
+        Face-graph rewrite, with the conditions that make it
+        *closed* checked instead of trusted:
+
+        - tip is a closed point: every face at tip contains ONE
+          original-sheet vertex, interior to the sheet (preliminary
+          base: the centre), and the face angles at tip sum to
+          360 degrees, i.e. the faces form a closed pocket around
+          it with no gap.  An open point (several sheet corners
+          meeting, e.g. the square base's open corner) or a sheet
+          corner is rejected: sinking those is an inside reverse /
+          open sink, not a closed sink.
+        - dst is an existing vertex on the paper.  The sink crease
+          is the perpendicular bisector of tip->dst; its endpoints
+          A, B (extreme intersections with the edges incident to
+          tip) must both be existing vertices, so the new crease
+          connects to the existing edge/crease network at both
+          ends and the layers lock.  A shallower sink whose crease
+          ends in the middle of the tip edges does not connect:
+          that is an open sink and is rejected here.
+        - The cap edges tip-A and tip-B lie on the outline, no
+          body face (one not containing tip) crosses to the tip
+          side of the crease, and the footprint afterwards is
+          exactly the footprint before minus the cap triangle
+          tip-A-B: the sunk tip disappears inside and the rest of
+          the outline neither spreads nor grows.
+        - Layer order is the locked one: the staying pieces split
+          into back and front walls of equal area (the two walls
+          of the closed pocket), and the sunk pieces go between
+          them as one bundle in their original stack order --
+          overlapped exactly as before, front sunk piece just
+          under the front wall, back sunk piece just over the
+          back wall.  (Open sink spreads the layers so they do
+          not overlap; that interleaving is a different state and
+          is not produced here.)  If the staying stack has no
+          equal-area wall split, the pocket walls cannot be
+          identified and the sink is rejected.
+        - Area, rigidity and hinge coincidence/bending are
+          checked (_check_state); the sunk tip must end hidden,
+          covered by both walls, and no longer a vertex of the
+          outline.  The new crease is recorded (MOUNTAIN: from the
+          front the sunk cap folds back under the crease).
+
+        Returns (new_state, info) with the crease endpoints, its
+        midpoint (where the push arrow head belongs) and the
+        hidden dst.  Anything else raises instead of sinking a
+        point that is not closed, along a crease that does not
+        connect, or into a shape with a different outline."""
+        tip, dst = (tuple(map(float, p)) for p in (tip, dst))
+        if math.dist(tip, dst) < 1e-9:
+            raise ValueError("sink_closed: tip and dst coincide")
+        groups = self.point_groups(tip)
+        if not groups:
+            raise ValueError(f"sink_closed: no point at {tip}")
+        if len(groups) != 1:
+            raise ValueError(
+                "sink_closed: tip is not a closed point "
+                f"({len(groups)} distinct sheet vertices meet there; "
+                "an open point sinks open / inside-reverses, it does "
+                "not closed-sink)")
+        (orig_tip,) = list(groups)
+        if not (1e-9 < orig_tip[0] < self.width - 1e-9
+                and 1e-9 < orig_tip[1] < self.height - 1e-9):
+            raise ValueError(
+                "sink_closed: tip is not a closed point (its sheet "
+                f"vertex {orig_tip} is on the sheet boundary, not "
+                "the interior vertex of a closed pocket)")
+        sunk_sel = sorted(groups[orig_tip])
+        if len(sunk_sel) < 4:
+            raise ValueError(
+                "sink_closed: tip is not a closed point "
+                f"(only {len(sunk_sel)} faces meet there)")
+        # closed pocket: face angles at tip sum to a full turn
+        total_angle = 0.0
+        for i in sunk_sel:
+            poly = self.faces[i].folded
+            k = min(range(len(poly)),
+                    key=lambda j: math.dist(poly[j], tip))
+            v1 = poly[k - 1]
+            v2 = poly[(k + 1) % len(poly)]
+            a1 = math.atan2(v1[1] - tip[1], v1[0] - tip[0])
+            a2 = math.atan2(v2[1] - tip[1], v2[0] - tip[0])
+            total_angle += abs((a2 - a1 + math.pi) % (2 * math.pi)
+                               - math.pi)
+        if abs(total_angle - 2 * math.pi) > 1e-6:
+            raise ValueError(
+                "sink_closed: tip is not a closed point (face "
+                f"angles there sum to {math.degrees(total_angle):.1f} "
+                "degrees, not 360: the pocket around it is open)")
+        vertices = self.vertices()
+        if not any(math.dist(v, dst) < 1e-6 for v in vertices):
+            raise ValueError(
+                f"sink_closed: dst {dst} is not an existing vertex "
+                "on the paper; a closed sink lands the tip on an "
+                "existing vertex inside the outline (a dst in empty "
+                "space would change the outline)")
+        # sink crease: perpendicular bisector of tip->dst
+        mid = ((tip[0] + dst[0]) / 2, (tip[1] + dst[1]) / 2)
+        d = (dst[0] - tip[0], dst[1] - tip[1])
+        n = math.hypot(*d)
+        u = (-d[1] / n, d[0] / n)          # crease direction
+        ca = (mid[0] - u[0], mid[1] - u[1])
+        cb = (mid[0] + u[0], mid[1] + u[1])
+        # intersections of the crease line with edges incident to tip
+        hits = []
+        for i in sunk_sel:
+            poly = self.faces[i].folded
+            k = min(range(len(poly)),
+                    key=lambda j: math.dist(poly[j], tip))
+            for v in (poly[k - 1], poly[(k + 1) % len(poly)]):
+                e = (v[0] - tip[0], v[1] - tip[1])
+                # signed distance along tip->dst direction
+                s_tip = ((tip[0] - mid[0]) * d[0]
+                         + (tip[1] - mid[1]) * d[1]) / n
+                s_v = ((v[0] - mid[0]) * d[0]
+                       + (v[1] - mid[1]) * d[1]) / n
+                if s_tip * s_v > 1e-9:
+                    continue
+                t = s_tip / (s_tip - s_v) if s_tip != s_v else 0.0
+                p = (tip[0] + t * e[0], tip[1] + t * e[1])
+                if not any(math.dist(p, q) < 1e-7 for q in hits):
+                    hits.append(p)
+        if len(hits) < 2:
+            raise ValueError("sink_closed: sink crease does not "
+                             "cross the point")
+        hits.sort(key=lambda p: (p[0] - mid[0]) * u[0]
+                  + (p[1] - mid[1]) * u[1])
+        A, B = hits[0], hits[-1]
+        for label, pt in (("A", A), ("B", B)):
+            if not any(math.dist(v, pt) < 1e-6 for v in vertices):
+                raise ValueError(
+                    "sink_closed: sink crease does not connect to "
+                    f"an existing vertex at end {label} {pt} (it ends "
+                    "in the middle of an edge); that crease does not "
+                    "lock the layers -- it is an open sink, use "
+                    "sink(..., \"OPEN\")")
+            if math.dist(pt, tip) < 1e-6 or math.dist(pt, dst) < 1e-6:
+                raise ValueError(
+                    "sink_closed: sink crease endpoint coincides "
+                    "with tip or dst")
+        # cap edges tip-A / tip-B must lie on the outline: a point
+        # just outside the cap across each edge is off the paper
+        cap_cen = ((tip[0] + A[0] + B[0]) / 3,
+                   (tip[1] + A[1] + B[1]) / 3)
+        for X in (A, B):
+            outside = reflect(cap_cen, tip, X)
+            probe = (cap_cen[0] + 1.01 * (outside[0] - cap_cen[0]),
+                     cap_cen[1] + 1.01 * (outside[1] - cap_cen[1]))
+            if any(self._contains(f.folded, probe)
+                   for f in self.faces):
+                raise ValueError(
+                    "sink_closed: cap edge tip->"
+                    f"{X} is not on the outline (paper lies outside "
+                    "it); sinking would change the outline")
+        # split sunk faces by the crease; body faces must not cross
+        refl = reflect_mat(ca, cb)
+        tip_positive = side_of(tip, ca, cb) > 0
+        staying, sunk = [], []
+        for i, face in enumerate(self.faces):
+            if i not in sunk_sel:
+                for p in face.folded:
+                    if (side_of(p, ca, cb) > 1e-7) == tip_positive and \
+                            abs(side_of(p, ca, cb)) > 1e-7:
+                        raise ValueError(
+                            "sink_closed: a body face crosses the "
+                            "sink crease to the tip side; sinking "
+                            "would cut the body / change the outline")
+                staying.append(face)
+                continue
+            inv = invert(face.mat)
+            la, lb = apply(inv, ca), apply(inv, cb)
+            moved_here = False
+            for keep_pos in (True, False):
+                part = clip(face.orig, la, lb, keep_pos)
+                if not part or area(part) < 1e-9:
+                    continue
+                nf = Face(part, face.mat)
+                cen = (sum(p[0] for p in nf.folded) / len(part),
+                       sum(p[1] for p in nf.folded) / len(part))
+                if (side_of(cen, ca, cb) > 0) == tip_positive:
+                    sunk.append(Face(part, compose(refl, face.mat)))
+                    moved_here = True
+                else:
+                    staying.append(nf)
+            if not moved_here:
+                raise ValueError(
+                    "sink_closed: a face at the tip has no cap piece "
+                    "on the tip side of the crease")
+        if not sunk or not staying:
+            raise ValueError("sink_closed: nothing sinks or nothing "
+                             "stays to form the pocket walls")
+        # locked layer order: sunk bundle, original order, between
+        # equal-area back and front walls
+        stay_area = sum(area(f.folded) for f in staying)
+        split_at, acc = None, 0.0
+        for k, f in enumerate(staying):
+            acc += area(f.folded)
+            if abs(acc - stay_area / 2) < 1e-6:
+                split_at = k + 1
+                break
+            if acc > stay_area / 2 + 1e-6:
+                break
+        if split_at is None or split_at >= len(staying):
+            raise ValueError(
+                "sink_closed: staying layers do not split into "
+                "equal-area front/back pocket walls; the closed "
+                "pocket walls cannot be identified")
+        back_wall, front_wall = staying[:split_at], staying[split_at:]
+        faces = back_wall + sunk + front_wall
+        _check_state(faces, math.sqrt(self.area), "sink_closed")
+        # outline: footprint shrinks by exactly the cap, nothing
+        # lands outside the old outline, no old vertex but tip is
+        # lost, and the tip itself is gone from the outline
+        before = _union_area([f.folded for f in self.faces])
+        after = _union_area([f.folded for f in faces])
+        cap_area = area([tip, A, B])
+        if abs((before - after) - cap_area) > 1e-6:
+            raise ValueError(
+                "sink_closed: outline would change beyond removing "
+                f"the sunk cap (footprint {before:.2f} -> "
+                f"{after:.2f}, cap area {cap_area:.2f})")
+        for f in faces:
+            for p in f.folded:
+                if not any(self._contains(g.folded, p)
+                           for g in self.faces):
+                    raise ValueError(
+                        "sink_closed: a sunk piece lands outside "
+                        "the original outline")
+                if math.dist(p, tip) < 1e-6:
+                    raise ValueError(
+                        "sink_closed: tip is still a vertex after "
+                        "sinking")
+        for v in vertices:
+            if math.dist(v, tip) < 1e-6:
+                continue
+            if not any(self._contains(f.folded, v) for f in faces):
+                raise ValueError(
+                    f"sink_closed: outline vertex {v} is lost")
+        # sunk tip hidden between the walls
+        if not (any(self._contains(f.folded, dst) for f in front_wall)
+                and any(self._contains(f.folded, dst)
+                        for f in back_wall)):
+            raise ValueError(
+                "sink_closed: sunk tip is not hidden between the "
+                "front and back walls")
+        # viewer VALLEY, the marking fold's direction: the cap
+        # folds in along the crease as marked, so each segment's
+        # sheet assignment matches the precrease record (the
+        # diagram still draws the mountain dash-dot across the
+        # front, where the cap disappears behind the wall)
+        creases = self._creases_with(set(sunk_sel), A, B, "VALLEY")
+        info = {"crease_a": A, "crease_b": B,
+                "crease_mid": ((A[0] + B[0]) / 2, (A[1] + B[1]) / 2),
+                "hidden_dst": dst}
+        return self._spawn(faces, creases=creases), info
 
     def turn_over(self, rotate_deg=0.0):
         """Flip the model over, optionally rotating it in the plane to
-        the working orientation for the next step (one diagram panel)."""
+        the working orientation for the next step (one diagram panel).
+        Relations invert direction and mirror their regions (a woven
+        state stays woven, inside-out); crease history is
+        sheet-relative and does not change."""
         flip: Mat = (-1,0,0,1,self.width,0)
-        state = self._spawn([Face(f.orig, compose(flip, f.mat))
-                             for f in reversed(self.faces)])
+        n = len(self.faces)
+        state = self._spawn(
+            [Face(f.orig, compose(flip, f.mat))
+             for f in reversed(self.faces)],
+            _rigid=(lambda p: apply(flip, p), True,
+                    {i: n - 1 - i for i in range(n)}))
         return state.rotate(rotate_deg) if rotate_deg else state
 
     def rotate(self, deg):
@@ -1253,7 +2735,11 @@ class FaceState:
         m: Mat = (math.cos(r),-math.sin(r),math.sin(r),math.cos(r),
                   cx-cx*math.cos(r)+cy*math.sin(r),
                   cy-cx*math.sin(r)-cy*math.cos(r))
-        return self._spawn([Face(f.orig, compose(m, f.mat)) for f in self.faces])
+        return self._spawn(
+            [Face(f.orig, compose(m, f.mat)) for f in self.faces],
+            _rigid=(lambda p: apply(m, p), False, None))
 
     def to_layers(self) -> OrigamiState:
-        return OrigamiState([Layer(f.folded, f.side) for f in self.faces], self.size)
+        return OrigamiState(
+            [Layer(f.folded, f.side) for f in self.faces], self.size,
+            relations=self.layer_relations)
