@@ -638,36 +638,95 @@ class FaceState:
                         f"would tear (shared edge lands {dist:.3f} apart)")
         return FaceState(faces, self.size)
 
-    def reverse_points(self, src, dsts):
-        """Inside-reverse BOTH points sharing the tip at src (neck and
-        tail): every layer that forms the lower point is split by its
-        crease (perpendicular bisector of src->dst) and reflected as a
-        rigid piece to its destination, left layers to dsts[0], right
-        layers to dsts[1] (side decided by face centroid relative to
-        the src->midpoint axis).  The moved pieces are tucked into the
-        middle of the stack, i.e. behind the wing layers on top and in
-        front of the wing layers below -- inside the body, as an
-        inside reverse requires.  No face is stretched: each piece
-        keeps its shape, only reflected.  Hinges to unmoved faces are
-        either coincident or bent about one fixed endpoint (pocket
-        opening), which the validator checks."""
-        cand = [i for i, f in enumerate(self.faces)
-                if any(math.dist(p, src) < 1e-6 for p in f.folded)]
-        if not cand:
-            raise ValueError("reverse_points: no point layers at src")
-        mid_dst = ((dsts[0][0]+dsts[1][0])/2, (dsts[0][1]+dsts[1][1])/2)
-        axis = (mid_dst[0]-src[0], mid_dst[1]-src[1])
-        stay, moved = [], []
+    def point_groups(self, src):
+        """Faces forming each distinct point whose tip is at src,
+        grouped by point identity: the original-sheet vertex that
+        lands on src.  Two split points can share one folded tip
+        (crane neck and tail); each group is ONE physical point and
+        must move as a whole.  Grouping by folded centroid instead
+        would tear each point in half, sending its left half one
+        way and its right half the other."""
+        groups = {}
         for i, face in enumerate(self.faces):
-            if i not in cand:
-                stay.append(face); continue
-            cen = (sum(p[0] for p in face.folded)/len(face.folded),
-                   sum(p[1] for p in face.folded)/len(face.folded))
-            cross = axis[0]*(cen[1]-src[1]) - axis[1]*(cen[0]-src[0])
-            # dsts[0] is the one on the positive-cross side of the axis
-            d0 = dsts[0]
-            cross0 = axis[0]*(d0[1]-src[1]) - axis[1]*(d0[0]-src[0])
-            dst = dsts[0] if (cross > 0) == (cross0 > 0) else dsts[1]
+            for ov, fv in zip(face.orig, face.folded):
+                if math.dist(fv, src) < 1e-6:
+                    key = (round(ov[0], 6), round(ov[1], 6))
+                    groups.setdefault(key, []).append(i)
+                    break
+        return groups
+
+    def point_crease_segment(self, src, dst):
+        """Crease segment for reversing the point(s) at src to dst:
+        the perpendicular bisector of src->dst clipped to the faces
+        that form the point, so the drawn dashed crease lies across
+        the base of the point only -- not extended across the body
+        faces the line happens to pass through."""
+        mid = ((src[0] + dst[0]) / 2, (src[1] + dst[1]) / 2)
+        d = (dst[0] - src[0], dst[1] - src[1])
+        n = math.hypot(*d) or 1.0
+        u = (-d[1] / n, d[0] / n)          # crease direction
+        ts = []
+        cand = [i for g in self.point_groups(src).values() for i in g]
+        for i in cand:
+            poly = self.faces[i].folded
+            hits = []
+            for j in range(len(poly)):
+                a, b = poly[j], poly[(j + 1) % len(poly)]
+                # signed distance of a and b from the crease line
+                da = (a[0] - mid[0]) * d[0] + (a[1] - mid[1]) * d[1]
+                db = (b[0] - mid[0]) * d[0] + (b[1] - mid[1]) * d[1]
+                if abs(da) < 1e-9:
+                    hits.append((a[0] - mid[0]) * u[0] + (a[1] - mid[1]) * u[1])
+                if da * db < 0:
+                    t = da / (da - db)
+                    px, py = a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])
+                    hits.append((px - mid[0]) * u[0] + (py - mid[1]) * u[1])
+            if hits:
+                ts.append((min(hits), max(hits)))
+        if not ts:
+            raise ValueError("point_crease_segment: crease misses the point")
+        lo, hi = min(t[0] for t in ts), max(t[1] for t in ts)
+        return ((mid[0] + lo * u[0], mid[1] + lo * u[1]),
+                (mid[0] + hi * u[0], mid[1] + hi * u[1]))
+
+    def reverse_points(self, src, dsts):
+        """Inside-reverse the split points sharing the tip at src
+        (crane neck and tail, reference step 13).
+
+        Each distinct point (grouped by original-sheet identity,
+        see point_groups) is split by its own crease -- the
+        perpendicular bisector of src->dst -- and the tip piece is
+        reflected rigidly to its destination.  dsts are assigned to
+        points in sorted original-vertex order.  For the crease to
+        sit at the BASE of the point, dst must lie on the circle
+        around the base hinge with radius |src - hinge|; a dst
+        inside that circle puts the crease below the base and
+        leaves a dangling stump under the body.
+
+        Layer order: the staying base pieces go behind the unmoved
+        body faces (the point base folds inside the body, so its
+        outline must not draw over the wing triangle), and the
+        moved neck/tail pieces are tucked into the middle of the
+        unmoved stack, i.e. between the front and back wing layers
+        -- inside the body, as an inside reverse requires.  No face
+        is stretched; area conservation and hinge coincidence /
+        bending are checked and a torn hinge raises."""
+        groups = self.point_groups(src)
+        if not groups:
+            raise ValueError("reverse_points: no point layers at src")
+        if len(groups) != len(dsts):
+            raise ValueError(
+                f"reverse_points: {len(groups)} distinct point(s) at src "
+                f"but {len(dsts)} destination(s) given")
+        assign = {}
+        for key, dst in zip(sorted(groups), dsts):
+            for i in groups[key]:
+                assign[i] = dst
+        body, stump, moved = [], [], []
+        for i, face in enumerate(self.faces):
+            if i not in assign:
+                body.append(face); continue
+            dst = assign[i]
             mid = ((src[0]+dst[0])/2, (src[1]+dst[1])/2)
             d = (dst[0]-src[0], dst[1]-src[1])
             a = (mid[0]-d[1], mid[1]+d[0]); b = (mid[0]+d[1], mid[1]-d[0])
@@ -683,11 +742,31 @@ class FaceState:
                 if (side_of(c2, a, b) > 0) == (side_of(src, a, b) > 0):
                     moved.append(Face(part, compose(refl, face.mat)))
                 else:
-                    stay.append(nf)
+                    stump.append(nf)
         if not moved:
             raise ValueError("reverse_points: nothing moved")
-        k = len(stay)//2
-        return FaceState(stay[:k] + moved[::-1] + stay[k:], self.size)
+        k = len(body)//2
+        faces = stump + body[:k] + moved[::-1] + body[k:]
+        total = sum(area(f.folded) for f in faces)
+        if abs(total - self.size * self.size) > 1e-6:
+            raise ValueError(f"reverse_points: face area {total} != sheet area")
+        for i in range(len(faces)):
+            for j in range(i + 1, len(faces)):
+                edge = shared_edge(faces[i], faces[j])
+                if edge is None:
+                    continue
+                p = [apply(faces[i].mat, edge[0]), apply(faces[i].mat, edge[1])]
+                q = [apply(faces[j].mat, edge[0]), apply(faces[j].mat, edge[1])]
+                dist = min(max(math.dist(p[0], q[0]), math.dist(p[1], q[1])),
+                           max(math.dist(p[0], q[1]), math.dist(p[1], q[0])))
+                bent = (min(math.dist(p[0], q[0]), math.dist(p[0], q[1]),
+                            math.dist(p[1], q[0]), math.dist(p[1], q[1])) < 1e-6
+                        and abs(math.dist(*p) - math.dist(*q)) < 1e-6)
+                if dist > 1e-6 and not bent:
+                    raise ValueError(
+                        f"reverse_points: hinge between faces {i} and {j} "
+                        f"would tear (shared edge lands {dist:.3f} apart)")
+        return FaceState(faces, self.size)
 
     def turn_over(self, rotate_deg=0.0):
         """Flip the model over, optionally rotating it in the plane to

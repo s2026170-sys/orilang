@@ -128,7 +128,9 @@ def main():
             off = 0.22 * nn
             cand = [(mxr + px * off, myr + py * off),
                     (mxr - px * off, myr - py * off)]
-            ctrl = min(cand, key=lambda c: math.dist(c, gc))
+            bend = arrow[5] if len(arrow) >= 6 else 1
+            ctrl = (min if bend >= 0 else max)(
+                cand, key=lambda c: math.dist(c, gc))
             pts = []
             for k in range(33):
                 t = k / 32

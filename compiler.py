@@ -453,12 +453,18 @@ class VM:
         self._record("INSIDE_REVERSE_POINTS")
     def _reverse_points(self, src, dsts):
         """Reference step 13: inside-reverse both neck/tail points.
-        All layers forming the lower point split left/right and fold
-        diagonally up/out, tucked inside the wing stack."""
+        Each distinct point at src folds as a whole diagonally
+        up/out, tucked inside the wing stack.  Arrows attach to the
+        current (pre-operation) panel, which must show the lower
+        point still pointing down; each arrow carries its explicit
+        crease segment across the base of the point, so no dashed
+        line is drawn across the body triangle."""
         src = tuple(src)
         dsts = [tuple(d) for d in dsts]
         for d in dsts:
-            self._attach_arrow((src, d, "VALLEY"))
+            ca, cb = self.state.point_crease_segment(src, d)
+            # bend=-1: arrow sweeps around the outside of the body
+            self._attach_arrow((src, d, "VALLEY", ca, cb, -1))
         self.state = self.state.reverse_points(src, dsts)
         self._record("INSIDE_REVERSE_POINTS")
     def _show(self):

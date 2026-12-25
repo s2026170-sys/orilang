@@ -306,8 +306,12 @@ def render_svg(history, cols=3, cell=240, rotate_deg=0.0, labels=None,
                 x1, y1 = T(R(seg[0])); x2, y2 = T(R(seg[1]))
                 parts.append(f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" '
                              f'stroke="{color}" stroke-width="1.8" stroke-dasharray="{dash}"/>')
-            # curved arrow src -> dst bending toward the paper centroid;
-            # tail is a dot, head is a filled triangle polygon
+            # curved arrow src -> dst, bending toward the paper
+            # centroid by default; arrow[5] = -1 bends it outward,
+            # away from the centroid (inside-reverse arrows sweep
+            # around the outside of the body instead of crossing it,
+            # so the still-downward point stays visible).
+            # Tail is a dot, head is a filled triangle polygon
             rs, rd = R(src), R(dst)
             sx, sy = T(rs); ex, ey = T(rd)
             gc = (sum(pt[0] for pt in allpts)/len(allpts),
@@ -318,7 +322,9 @@ def render_svg(history, cols=3, cell=240, rotate_deg=0.0, labels=None,
             px, py = -ddy/nn, ddx/nn
             off = 0.22 * nn
             cand = [(mxr+px*off, myr+py*off), (mxr-px*off, myr-py*off)]
-            ctrl = min(cand, key=lambda c: math.dist(c, gc))
+            bend = arrow[5] if len(arrow) >= 6 else 1
+            ctrl = (min if bend >= 0 else max)(
+                cand, key=lambda c: math.dist(c, gc))
             ctrlx, ctrly = T(ctrl)
             parts.append(f'<path d="M {sx:.1f} {sy:.1f} Q {ctrlx:.1f} {ctrly:.1f} '
                          f'{ex:.1f} {ey:.1f}" fill="none" stroke="#111" '

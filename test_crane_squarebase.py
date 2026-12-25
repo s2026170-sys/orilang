@@ -55,7 +55,7 @@ OUTLINES = [
 ]
 EXPECTED_FOOTPRINT = [10000, 5000, 2500, 3750, 3750, 2500,
                       2500, 2500, 3106.601717798, 3106.601717798, 2071.067811865,
-                      2071.067811865, 2071.067811865, 2071.067811865, 1532.8148243818825, 1279.261842153825]
+                      2071.067811865, 2071.067811865, 2071.067811865, 1532.8148243818825, 1236.8995048459528]
 EXPECTED_FACES = [1, 2, 4, 6, 6, 8, 8, 8, 14, 14, 20, 24, 24, 24, 28, 44]
 
 problems = validate_source(SRC, outlines=OUTLINES)
@@ -155,24 +155,56 @@ print("panel labels unique, auto-numbered 1-16:", labels[-4:])
 assert vm.history[12][0] == "TURN_OVER" and not vm.history[12][2], vm.history[12]
 assert EXPECTED_FOOTPRINT[12] == EXPECTED_FOOTPRINT[13] > EXPECTED_FOOTPRINT[14]
 assert vm.history[13][2] and vm.history[14][2]
-# panel 16 silhouette in display coords (rotate +45 about centre):
-# downward legs gone (min y was -70.7 in panel 15), neck/tail tips at
-# (+-32, +10); the upper thick triangle is untouched (side corners
-# at (+-20.71, -20.71), tip at y=29.3), so the centre mountain is
-# thick and the neck/tail mountains are thin.
+# panel 15 is the inside-reverse OPERATION panel: it must show the
+# pre-operation shape (step 12 done: thick upper triangle, narrow
+# lower point still pointing DOWN to y=-70.7) carrying the arrows,
+# NOT the finished neck/tail shape.  Panel 16 is the result.
+# Panel 16 silhouette in display coords (rotate +45 about centre):
+# downward legs gone, neck/tail tips at (+-28.68, +20.25) -- on the
+# circle around the base hinge (0, -20.71) with radius 50 at 55
+# degrees, so the crease sits at the base of the point and no
+# dangling stump hangs under the body (lowest point y=-23.66, just
+# below the body bottom edge y=-20.71; the old (+-32, +10)
+# destinations put the crease below the base and left a ribbon of
+# leftover polygons at y=-27.4).  The upper thick triangle is
+# untouched (side corners at (+-20.71, -20.71), tip at y=29.3), so
+# the centre mountain is thick and the neck/tail mountains thin.
 def _disp(pt):
     x, y = pt[0] - 50.0, pt[1] - 50.0
     c = math.sqrt(0.5)
     return (x * c - y * c, x * c + y * c)
 pts15 = [_disp(p) for f in states[14].faces for p in f.folded]
 pts16 = [_disp(p) for f in states[15].faces for p in f.folded]
+# panel 15 = pre-state: lower point down, no neck/tail tips yet,
+# outline/footprint identical to the step-12-done outline above
 assert min(p[1] for p in pts15) < -70
-assert min(p[1] for p in pts16) > -40, min(p[1] for p in pts16)
-for tip in [(-32.0, 10.0), (32.0, 10.0)]:
+assert max(abs(p[0]) for p in pts15) < 21
+assert abs(EXPECTED_FOOTPRINT[14] - poly_area(OUTLINES[14])) < 1e-6
+# its arrows start at the downward tip and sweep outward (bend -1),
+# with explicit crease segments across the base of the point
+for arrow in vm.history[14][2]:
+    assert math.dist(_disp(arrow[0]), (0.0, -70.71067811865476)) < 1e-6
+    assert arrow[5] == -1
+    for end in (arrow[3], arrow[4]):
+        ex, ey = _disp(end)
+        assert -24 < ey < -16 and abs(ex) < 11, (ex, ey)
+# panel 16 = result: legs gone, no garbage below the body bottom
+assert -24 < min(p[1] for p in pts16) < -20.71, min(p[1] for p in pts16)
+for tip in [(-28.678821817552308, 20.246924095794828),
+            (28.678821817552308, 20.246924095794828)]:
     assert any(math.dist(p, tip) < 1e-6 for p in pts16), tip
-assert max(p[0] for p in pts16) > 30 and min(p[0] for p in pts16) < -30
+    # tips on the hinge circle: |tip - (0,-20.71)| == |src - hinge|
+    assert abs(math.dist(tip, (0.0, -20.71067811865476)) - 50.0) < 1e-6
+assert max(p[0] for p in pts16) > 28 and min(p[0] for p in pts16) < -28
 assert abs(max(p[1] for p in pts16) - 29.28932188134524) < 1e-6
-print("panel 16 silhouette OK: legs gone, neck/tail tips at (+-32,+10)")
+# layer order: the topmost faces are the untouched wing triangle,
+# not the staying base pieces of the reversed points (those used to
+# draw a bowtie/ribbon over the bottom of the body)
+for f in states[15].faces[-2:]:
+    assert any(math.dist(_disp(p), (0.0, 29.28932188134524)) < 1e-6
+               for p in f.folded), f.folded
+print("panels 15/16 OK: 15 pre-state legs-down + outward arrows, "
+      "16 legs gone, tips (+-28.68,+20.25), lowest y=-23.66")
 
 # --- step 12 geometry: upper half thick, lower half narrow ---
 # Covered x-intervals of the union at a display height y.
@@ -215,7 +247,7 @@ print(f"step 12 OK: upper width {w_upper[1]-w_upper[0]:.2f} > "
 iv16 = _intervals(states[15], 0)
 assert len(iv16) == 3, iv16
 widths16 = [b - a for a, b in iv16]
-assert widths16[1] > 5 * widths16[0] and widths16[1] > 5 * widths16[2], widths16
+assert widths16[1] > 4 * widths16[0] and widths16[1] > 4 * widths16[2], widths16
 print(f"panel 16 three mountains OK: neck {widths16[0]:.2f}, "
       f"centre {widths16[1]:.2f}, tail {widths16[2]:.2f}")
 
@@ -233,6 +265,22 @@ try:
 except ValueError:
     pass
 print("narrow_lower_point rejects bad geometry / re-narrowing")
+# reverse_points groups by point identity: two split points at the
+# tip need exactly two destinations, and a point that does not
+# exist is refused (no tearing a point in half by centroid side)
+assert len(states[14].point_groups((0, 0))) == 2
+for bad_dsts in [[(44.0, 84.6)], [(44.0, 84.6), (84.6, 44.0), (50.0, 90.0)]]:
+    try:
+        states[14].reverse_points((0, 0), bad_dsts)
+        raise AssertionError(f"reverse_points accepted {bad_dsts}")
+    except ValueError:
+        pass
+try:
+    states[14].reverse_points((25, 25), [(44.0, 84.6), (84.6, 44.0)])
+    raise AssertionError("reverse_points accepted a non-existent point")
+except ValueError:
+    pass
+print("reverse_points rejects wrong destination count / missing point")
 print("panel semantics OK: 13 turn-over only, 14 wide+inward, "
       "15 narrow+outward, 16 neck/tail done")
 print("all crane tests passed (steps 1-13, 16 panels)")
