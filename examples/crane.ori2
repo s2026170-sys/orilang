@@ -22,4 +22,6 @@ petal_fold((50, 50), (0, 0), (0, 50), (50, 0));
 fold_to_center((20.71067811865476, 50), (50, 20.71067811865476), (32.5, 32.5), "TOP10");
 turn_over(-90);
 fold_to_center((20.71067811865476, 50), (50, 20.71067811865476), (32.5, 32.5), "TOP18");
-reverse_point((0, 0), (35.35533905932738, 35.35533905932738), 2, 4);
+# neck/tail: the two middle point layers split diagonally outward/up
+# (display: up 50, sideways +-15 from the lower point)
+reverse_point((0, 0), [(45.96194077712563, 24.748737341529164), (24.748737341529164, 45.96194077712563)], 2, 2);
