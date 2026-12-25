@@ -1,0 +1,16 @@
+# Boat (fune), traditional model, flat steps to the hat.
+# paper_rect filled the first gap: the boat starts from a
+# rectangle (100x150 here).  On a square the strip below the
+# triangle has height zero and the hat cannot form.
+# Remaining gap: opening the hat pocket and squashing it to a
+# square needs a general open-pocket squash; collapse_pocket is
+# preliminary-base specific and rejects the hat geometry.
+# Pulling the points apart (3D) is out of scope.
+paper_rect(100, 150);
+fold_flap([[(0,150),(0,0)]], (0,75), (100,75), "ALL", "TOP", VALLEY);
+fold_flap([[(0,75),(50,25)]], (50,75), (0,25), "ALL", "TOP", VALLEY);
+fold_flap([[(100,75),(50,25)]], (50,75), (100,25), "ALL", "TOP", VALLEY);
+fold_flap([[(50,0),(50,50)]], (0,25), (100,25), front_at((50,10),1), "TOP", VALLEY);
+show();
+fold_flap([[(50,0),(50,50)]], (0,25), (100,25), back_at((50,10),1), "BOTTOM", VALLEY);
+show();

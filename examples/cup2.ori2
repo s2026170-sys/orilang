@@ -1,0 +1,25 @@
+# Cup (koppu), traditional model, flat steps only.
+# Opening the cup (3D shaping) is out of scope.
+#
+# Reference steps: 1 fold in half diagonally (triangle, long edge
+# down), 2 right corner across to the left edge (flap top edge
+# level), 3 left corner across to the right edge, 4 front top
+# point down along the level top edge, 5 turn over and fold the
+# back top point down.  7 panels: operation panel = pre-operation
+# shape + arrow/crease, next panel = result.
+#
+# Internal coordinates are the sheet's own (0..100); the renderer
+# rotates every panel by +45 degrees for display, so panel 1 is
+# the reference diamond (white side up) and panel 2 the triangle
+# with apex top.  Internal points: apex (100,100), base corners
+# (0,100) left and (100,0) right, flap tips land at
+# (58.5786,100) and (100,58.5786) on the opposite edges, which
+# makes the flap top edges level in display coordinates
+# (height 41.4214 above the base).  One fixed scale.
+paper(100, BACK);
+fold_p2p((0, 0), (100, 100), VALLEY);
+fold_p2p((100, 0), (58.57864376269049, 100), VALLEY);
+fold_p2p((0, 100), (100, 58.57864376269049), VALLEY);
+fold_flap([[(100, 100), (58.57864376269049, 58.57864376269049)]], (58.57864376269049, 100), (100, 58.57864376269049), "AT(90,90):TOP1", "TOP", VALLEY); mark_turn_over();
+turn_over(-90, 0);
+fold_flap([[(100, 100), (58.57864376269049, 58.57864376269049)]], (58.57864376269049, 100), (100, 58.57864376269049), "AT(90,90):TOP1", "TOP", VALLEY);

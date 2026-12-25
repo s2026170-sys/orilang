@@ -1,0 +1,48 @@
+# Balloon (fuusen / waterbomb), traditional model, flat steps only.
+# Inflating it (3D shaping) is out of scope.
+#
+# PARTIAL / APPROXIMATE in two named places, do not read as done:
+# (1) Reference steps 1-5 precrease both diagonals and a midline
+#     and collapse the sheet into the waterbomb-base triangle.
+#     There is no collapse_waterbomb primitive and undo() does not
+#     retain creases, so panel 1-2 here fold the diagonal behind
+#     (MOUNTAIN) to reach the same flat triangle state.  The flat
+#     state and all later flat steps are exact; the collapse
+#     motion and the precrease panels are NOT represented.
+# (2) The four tucks (reference 10-13, 16-19) should use
+#     tuck_into_pocket, but it rejects this pocket: the tip lands
+#     at the centre, on the pocket mouth corner, and never travels
+#     inside the pocket union, so it raises "no pocket mouth"
+#     (see test_balloon.py).  The tucks below use the magic stack
+#     depth place="UNDER_TOP4" instead, which gives the correct
+#     flat outline and layer order but draws the arrow to the
+#     hidden tip as if folding on top.  A tuck primitive for a
+#     flap that slides under a pocket wall and stops at the mouth
+#     corner is missing.
+#
+# Side-corner folds select TOP2 (front flap + the inside layer
+# hinged to it).  TOP1 also passes the validator (bent-hinge
+# allowance) but leaves the inside layer sticking out as a full
+# diamond; only the expected-outline check in test_balloon.py
+# rejects it.
+#
+# Internal coordinates are the sheet's own (0..100); the renderer
+# rotates +45 degrees, so the triangle apex (100,100) is top,
+# base corners (0,100)/(100,0) are left/right, and the diamond
+# is the internal square (50,50)-(100,100).  One fixed scale.
+paper(100, BACK);
+fold_p2p((0, 0), (100, 100), MOUNTAIN);
+fold_flap([[(0, 100), (100, 100)]], (50, 50), (50, 100), "AT(10,95):TOP1", "TOP", VALLEY);
+fold_flap([[(100, 0), (100, 100)]], (50, 50), (100, 50), "AT(95,10):TOP1", "TOP", VALLEY); mark_turn_over();
+turn_over(-90, 0);
+fold_flap([[(0, 100), (100, 100)]], (50, 50), (50, 100), "AT(10,95):TOP1", "TOP", VALLEY);
+fold_flap([[(100, 0), (100, 100)]], (50, 50), (100, 50), "AT(95,10):TOP1", "TOP", VALLEY);
+fold_flap([[(50, 100), (75, 75)]], (75, 100), (50, 75), "AT(55,95):TOP2", "TOP", VALLEY);
+fold_flap([[(100, 50), (75, 75)]], (100, 75), (75, 50), "AT(95,55):TOP2", "TOP", VALLEY);
+fold_flap([[(100, 100), (75, 75)]], (75, 100), (87.5, 87.5), "AT(90,95):TOP1", "UNDER_TOP4", VALLEY);
+fold_flap([[(100, 100), (75, 75)]], (87.5, 87.5), (100, 75), "AT(95,90):TOP1", "UNDER_TOP4", VALLEY); mark_turn_over();
+turn_over(-90, 0);
+fold_flap([[(50, 100), (75, 75)]], (75, 100), (50, 75), "AT(55,95):TOP2", "TOP", VALLEY);
+fold_flap([[(100, 50), (75, 75)]], (100, 75), (75, 50), "AT(95,55):TOP2", "TOP", VALLEY);
+fold_flap([[(100, 100), (75, 75)]], (75, 100), (87.5, 87.5), "AT(90,95):TOP1", "UNDER_TOP4", VALLEY);
+fold_flap([[(100, 100), (75, 75)]], (87.5, 87.5), (100, 75), "AT(95,90):TOP1", "UNDER_TOP4", VALLEY);

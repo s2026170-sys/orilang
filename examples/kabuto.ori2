@@ -38,32 +38,32 @@ fold_flap([[(100, 0), (0, 0)]], (50, 0), (50, 50), "ALL", "TOP", VALLEY);
 # over the left half; the back layers under it stay) up to the
 # top point, crease along the side-corner line.  The folded
 # piece is the upper-left quarter triangle, tip at the top.
-fold_flap([[(0, 0), (50, 50)]], (0, 50), (50, 0), "AT(10, 40):TOP2", "TOP", VALLEY);
+fold_flap([[(0, 0), (50, 50)]], (0, 50), (50, 0), front_at((10, 40), 2), "TOP", VALLEY);
 # ref 3: front right flap up the same way
-fold_flap([[(0, 0), (50, 50)]], (0, 50), (50, 0), "AT(40, 10):TOP2", "TOP", VALLEY);
+fold_flap([[(0, 0), (50, 50)]], (0, 50), (50, 0), front_at((40, 10), 2), "TOP", VALLEY);
 # ref 4: left point out into a horn.  The crease runs from the
 # diamond centre to a point a third of the way down the outer
 # edge of the flap; the whole upper-quarter flap is the horn,
 # a big triangle whose tip lands at display (-28.28,-14.14),
 # well out past the body and above the band.
-fold_flap([[(50, 50), (20, 60)]], (25, 25), (33.3333333333, 50), "AT(20, 45):TOP2", "TOP", VALLEY);
+fold_flap([[(50, 50), (20, 60)]], (25, 25), (33.3333333333, 50), front_at((20, 45), 2), "TOP", VALLEY);
 # ref 4: right point out into a horn (tip display (28.28,-14.14))
-fold_flap([[(50, 50), (60, 20)]], (25, 25), (50, 33.3333333333), "AT(45, 20):TOP2", "TOP", VALLEY);
+fold_flap([[(50, 50), (60, 20)]], (25, 25), (50, 33.3333333333), front_at((45, 20), 2), "TOP", VALLEY);
 # ref 5: front layer only of the bottom point up, tip landing
 # below the horns at display (0,-17.68) (the back layer stays
 # pointing down).  Folding this far is what leaves the white
 # tip triangle standing in the centre after the band fold.
-fold_flap([[(0, 0), (37.5, 37.5)]], (0, 37.5), (37.5, 0), "AT(10, 10):TOP1", "TOP", VALLEY);
+fold_flap([[(0, 0), (37.5, 37.5)]], (0, 37.5), (37.5, 0), front_at((10, 10), 1), "TOP", VALLEY);
 # ref 6: fold that front layer up again along the side-corner
 # line -> front band.  ORIG_RECT(50,50,100,100) selects exactly
 # the pieces of that one region of the sheet (the front
 # remaining face), however often it was split; the part above
 # the crease stays as the white centre triangle, and the back
 # point does not move yet.
-fold_flap([[(18.75, 18.75), (31.25, 31.25)]], (0, 50), (50, 0), "ORIG_RECT(0, 50, 50, 100)", "TOP", VALLEY);
+fold_flap([[(18.75, 18.75), (31.25, 31.25)]], (0, 50), (50, 0), orig_rect(0, 50, 50, 100), "TOP", VALLEY);
 # ref 7: tuck the remaining back point into the band pocket.
 # tuck_into_pocket names the pocket (the top 3 faces over the
 # band centre: band + white centre triangle) instead of a magic
 # stack depth; the engine checks the tip lands hidden under
 # those faces and the arrow stops at the pocket mouth.
-tuck_into_pocket((0, 0), (50, 50), (0, 50), (50, 0), "ORIG_RECT(50, 0, 100, 50)", "AT(31.25,31.25):TOP3");
+tuck_into_pocket((0, 0), (50, 50), (0, 50), (50, 0), orig_rect(50, 0, 100, 50), front_at((31.25, 31.25), 3));
