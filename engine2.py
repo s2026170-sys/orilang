@@ -77,13 +77,18 @@ def narrow_lower_geometry(left, right, bottom, axis):
     centre line (crane reference step 12).
 
     left/right are the side corners, bottom the lower point, axis a
-    point on the centre line above bottom (e.g. the upper tip).  The
+    point on the centre line above bottom (the upper tip).  The
     lower edges bottom->left and bottom->right fold onto the centre
     line, so each side corner lands at dst on the axis at distance
-    |bottom-left| from bottom, and each crease runs from bottom to
-    its intersection with the left-right line.  Only the lower,
-    split half is narrowed; the upper triangle left/right/axis-tip
-    is not touched.  Returns (dst, crease_left_top, crease_right_top).
+    |bottom-left| from bottom.  Each crease is the angle bisector at
+    bottom; it does NOT stop at the left-right line -- it runs on
+    into the upper triangle and ends where it meets the upper edge
+    left->axis (resp. right->axis).  The flap that folds therefore
+    includes the lower corner of the upper triangle on each side
+    (the small triangles just above the left-right line move with
+    the flap); only the central part of the upper thick triangle
+    stays.  Returns (dst, crease_left_top, crease_right_top), the
+    crease tops lying on the upper edges.
     Raises if the four points do not form that symmetric kite."""
     L, R, B, A = (tuple(map(float, p)) for p in (left, right, bottom, axis))
     if abs(math.dist(B, L) - math.dist(B, R)) > 1e-6:
@@ -107,12 +112,19 @@ def narrow_lower_geometry(left, right, bottom, axis):
     def crease_top(corner):
         v = ((corner[0] - B[0]) / d, (corner[1] - B[1]) / d)
         direction = (u[0] + v[0], u[1] + v[1])  # angle bisector at bottom
-        # intersect B + t*direction with the left-right line
-        e = (R[0] - L[0], R[1] - L[1])
+        # intersect B + t*direction with the upper edge corner->axis:
+        # the crease crosses the left-right line and ends on the
+        # upper edge, so the flap includes the upper triangle's
+        # lower corner on this side
+        e = (A[0] - corner[0], A[1] - corner[1])
         den = direction[0] * e[1] - direction[1] * e[0]
         if abs(den) < 1e-12:
-            raise ValueError("narrow_lower: crease does not meet the left-right line")
-        t = ((L[0] - B[0]) * e[1] - (L[1] - B[1]) * e[0]) / den
+            raise ValueError("narrow_lower: crease does not meet the upper edge")
+        t = ((corner[0] - B[0]) * e[1] - (corner[1] - B[1]) * e[0]) / den
+        s = ((corner[0] - B[0]) * direction[1]
+             - (corner[1] - B[1]) * direction[0]) / den
+        if t <= 0 or not (0 < s < 1):
+            raise ValueError("narrow_lower: crease top is not on the upper edge")
         return (B[0] + t * direction[0], B[1] + t * direction[1])
 
     return dst, crease_top(L), crease_top(R)
@@ -552,35 +564,42 @@ class FaceState:
 
     def narrow_lower_point(self, left, right, bottom, axis, which="TOP_HALF"):
         """Fold the lower edges of a bird base to the centre line
-        (crane reference step 12), narrowing ONLY the lower split
-        half.  The upper triangle (the thick wing/body triangle
-        above the left-right line) is left exactly as it is.
+        (crane reference step 12).  The central part of the upper
+        thick triangle stays wide, but the flap is NOT only the
+        lower split half: each crease (the angle bisector at the
+        bottom point) runs past the left-right line and ends on
+        the upper edge, so the lower corner of the upper triangle
+        on each side -- including the small triangles just above
+        the left-right line -- folds in together with the lower
+        point.  Leaving those pieces behind would tear/bend the
+        hinges joining them to the lower faces.
 
-        Face-graph rewrite: the faces that form the lower point are
-        those containing both the bottom point and a side corner
-        (upper faces contain a side corner but not the bottom, so
-        they never move).  Each selected face is split by its crease
-        (bottom -> crease top on the left-right line, the angle
-        bisector at bottom) and the side-corner piece is reflected
-        rigidly onto the centre line; the rest stays.  which selects
-        the layer group: "TOP_HALF" folds the front half of the
-        lower-point stack (first side), "ALL" folds every remaining
-        wide lower face (the back half, after turning over).
+        Face-graph rewrite: a flap group is every face containing
+        a side corner (lower-point faces, the small triangles above
+        the left-right line, and the upper-triangle halves alike;
+        each such face contains exactly one side corner).  Each
+        selected face is split by its side's crease line (bottom ->
+        crease top on the upper edge) and the side-corner piece is
+        reflected rigidly onto the centre line; the rest stays.
+        which selects the layer group: "TOP_HALF" folds the front
+        half of the side-corner stack (first side), "ALL" folds
+        every remaining wide side-corner face (the back half, after
+        turning over; the already-folded front pieces no longer
+        contain a side corner, so they are not selected again).
         Moved pieces land on top (valley fold).  Area conservation
         and hinge coincidence/bending are checked; a torn hinge
         raises instead of producing a plausible outline."""
         L, R, B = (tuple(map(float, p)) for p in (left, right, bottom))
         dst, _, _ = narrow_lower_geometry(L, R, B, axis)
         wide = [i for i, f in enumerate(self.faces)
-                if any(math.dist(p, B) < 1e-6 for p in f.folded)
-                and any(math.dist(p, L) < 1e-6 or math.dist(p, R) < 1e-6
+                if any(math.dist(p, L) < 1e-6 or math.dist(p, R) < 1e-6
                         for p in f.folded)]
         if not wide:
-            raise ValueError("narrow_lower: no wide lower-point faces "
+            raise ValueError("narrow_lower: no wide side-corner faces "
                              "(already narrowed, or not a bird base)")
         if which == "TOP_HALF":
             if len(wide) % 2:
-                raise ValueError("narrow_lower: odd number of lower faces, "
+                raise ValueError("narrow_lower: odd number of flap faces, "
                                  "cannot split front/back halves")
             sel = set(wide[len(wide) // 2:])
         elif which == "ALL":
@@ -588,6 +607,12 @@ class FaceState:
         else:
             raise ValueError(f"narrow_lower: bad which={which!r} "
                              "(use TOP_HALF or ALL)")
+        for i in sel:
+            has_l = any(math.dist(p, L) < 1e-6 for p in self.faces[i].folded)
+            has_r = any(math.dist(p, R) < 1e-6 for p in self.faces[i].folded)
+            if has_l == has_r:
+                raise ValueError("narrow_lower: flap face must contain "
+                                 "exactly one side corner")
         stay, moved = [], []
         for i, face in enumerate(self.faces):
             if i not in sel:

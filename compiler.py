@@ -423,15 +423,20 @@ class VM:
                                          allow_bend=True)
         self._record("FOLD_TO_CENTER")
     def _fold_lower_to_center(self, left, right, bottom, axis, which="TOP_HALF"):
-        """Reference step 12: fold the LOWER edges of the bird base to
-        the centre line, one side at a time.  Only the lower split
-        half narrows; the upper thick triangle (wings/body) stays.
-        which="TOP_HALF" folds the front layer group, then after
-        turn_over which="ALL" folds the remaining wide lower faces
-        (the back group, now facing front).  Arrows go from the side
-        corners to their landing point on the centre line, with the
-        explicit crease segment bottom -> crease top, so no dashed
-        line is drawn across the upper triangle."""
+        """Reference step 12: fold the lower edges of the bird base to
+        the centre line, one side at a time.  The central part of
+        the upper thick triangle (wings/body) stays wide, but each
+        crease runs past the side-corner line and ends on the upper
+        edge, so the upper triangle's lower corners (the small
+        triangles just above the side-corner line) fold in together
+        with the lower point.  which="TOP_HALF" folds the front
+        layer group, then after turn_over which="ALL" folds the
+        remaining wide side-corner faces (the back group, now
+        facing front).  Arrows go from the side corners to their
+        landing point on the centre line, with the explicit crease
+        segment bottom -> crease top on the upper edge, so the
+        dashed line extends into the upper triangle's lower corner
+        exactly as far as the flap boundary does."""
         left, right, bottom, axis = (tuple(left), tuple(right),
                                      tuple(bottom), tuple(axis))
         dst, crease_l, crease_r = narrow_lower_geometry(left, right, bottom, axis)

@@ -17,10 +17,10 @@ LABELS = [
     (8, "lift point, make pocket"),
     (9, "petal squash done"),
     (10, "turn over, petal other side"),
-    (11, "bird base, front lower to centre"),
-    (12, "front lower done"),
+    (11, "bird base, front flaps to centre"),
+    (12, "front flaps done"),
     (12, "turn over"),
-    (12, "back lower to centre"),
+    (12, "back flaps to centre"),
     (13, "inside reverse neck/tail"),
     (13, "neck & tail done"),
 ]

@@ -35,18 +35,25 @@ OUTLINES = [
     [(_T, _T), (_A, 50), (0, 50), (0, 0), (50, 0), (50, _A)],
     # 11 bird base: both petals done, narrow kite tip/crease-ends/open
     [(_T, _T), (_A, 50), (0, 0), (50, _A)],
-    # 12a front lower done: outline still bird base (back lower still wide)
+    # 12a front flaps done: outline still bird base (back flap still wide)
     [(_T, _T), (_A, 50), (0, 0), (50, _A)],
     # 12b turn over (symbol only, no fold arrows)
     [(_T, _T), (_A, 50), (0, 0), (50, _A)],
-    # 12c back lower to centre: SAME wide bird-base outline as 12b,
+    # 12c back flaps to centre: SAME wide bird-base outline as 12b,
     # carrying the inward arrows (operation panel = pre-state)
     [(_T, _T), (_A, 50), (0, 0), (50, _A)],
-    # 12d back-fold result / inside-reverse operation panel: ONLY the
-    # lower split half is narrowed.  Outline = upper thick triangle
-    # tip/side-corners, crease tops on the side-corner line, lower point.
-    [(_T, _T), (_A, 50), (28.32272486752608, 42.38795325112868), (0, 0),
-     (42.38795325112868, 28.32272486752608), (50, _A)],
+    # 12d back-fold result / inside-reverse operation panel: the
+    # lower point is narrowed AND the upper triangle's lower
+    # corners have folded in with it (each crease ends on the upper
+    # edge, display (+-13.44, -3.15)); only the central part of the
+    # upper thick triangle stays.  Outline = tip, crease tops on
+    # the upper edges, crease crossings of the side-corner line,
+    # lower point.  The side corners themselves are gone (folded
+    # onto the centre line).
+    [(_T, _T), (38.26834323650898, 57.27262301542023),
+     (28.32272486752608, 42.38795325112868), (0, 0),
+     (42.38795325112868, 28.32272486752608),
+     (57.27262301542023, 38.26834323650898)],
     # 13 neck & tail done: ALL lower-point layers inside-reversed
     # diagonally up/out; downward legs vanish, W/crown silhouette.
     # Exact union boundary is self-touching (slivers), so no outline
@@ -55,8 +62,8 @@ OUTLINES = [
 ]
 EXPECTED_FOOTPRINT = [10000, 5000, 2500, 3750, 3750, 2500,
                       2500, 2500, 3106.601717798, 3106.601717798, 2071.067811865,
-                      2071.067811865, 2071.067811865, 2071.067811865, 1532.8148243818825, 1236.8995048459528]
-EXPECTED_FACES = [1, 2, 4, 6, 6, 8, 8, 8, 14, 14, 20, 24, 24, 24, 28, 44]
+                      2071.067811865, 2071.067811865, 2071.067811865, 1343.8055103230593, 1118.5751340360814]
+EXPECTED_FACES = [1, 2, 4, 6, 6, 8, 8, 8, 14, 14, 20, 30, 30, 30, 40, 56]
 
 problems = validate_source(SRC, outlines=OUTLINES)
 assert not problems, problems
@@ -166,9 +173,11 @@ assert vm.history[13][2] and vm.history[14][2]
 # dangling stump hangs under the body (lowest point y=-23.66, just
 # below the body bottom edge y=-20.71; the old (+-32, +10)
 # destinations put the crease below the base and left a ribbon of
-# leftover polygons at y=-27.4).  The upper thick triangle is
-# untouched (side corners at (+-20.71, -20.71), tip at y=29.3), so
-# the centre mountain is thick and the neck/tail mountains thin.
+# leftover polygons at y=-27.4).  The central part of the upper
+# thick triangle stays (tip at y=29.3, widest at the crease tops
+# (+-13.44, -3.15) on the upper edges; the side corners themselves
+# folded onto the centre line in step 12), so the centre mountain
+# is thick and the neck/tail mountains thin.
 def _disp(pt):
     x, y = pt[0] - 50.0, pt[1] - 50.0
     c = math.sqrt(0.5)
@@ -178,7 +187,9 @@ pts16 = [_disp(p) for f in states[15].faces for p in f.folded]
 # panel 15 = pre-state: lower point down, no neck/tail tips yet,
 # outline/footprint identical to the step-12-done outline above
 assert min(p[1] for p in pts15) < -70
-assert max(abs(p[0]) for p in pts15) < 21
+# widest points are the crease tops on the upper edges (+-13.44),
+# NOT the old side corners (+-20.71): those folded to the centre
+assert 13 < max(abs(p[0]) for p in pts15) < 14
 assert abs(EXPECTED_FOOTPRINT[14] - poly_area(OUTLINES[14])) < 1e-6
 # its arrows start at the downward tip and sweep outward (bend -1),
 # with explicit crease segments across the base of the point
@@ -197,11 +208,12 @@ for tip in [(-28.678821817552308, 20.246924095794828),
     assert abs(math.dist(tip, (0.0, -20.71067811865476)) - 50.0) < 1e-6
 assert max(p[0] for p in pts16) > 28 and min(p[0] for p in pts16) < -28
 assert abs(max(p[1] for p in pts16) - 29.28932188134524) < 1e-6
-# layer order: the topmost faces are the untouched wing triangle,
-# not the staying base pieces of the reversed points (those used to
-# draw a bowtie/ribbon over the bottom of the body)
+# layer order: the topmost faces are the step-12 folded-in flap
+# pieces (containing the landing point (0, -16.59) on the centre
+# line), not the staying base pieces of the reversed points
+# (those used to draw a bowtie/ribbon over the bottom of the body)
 for f in states[15].faces[-2:]:
-    assert any(math.dist(_disp(p), (0.0, 29.28932188134524)) < 1e-6
+    assert any(math.dist(_disp(p), (0.0, -16.591068104035045)) < 1e-6
                for p in f.folded), f.folded
 print("panels 15/16 OK: 15 pre-state legs-down + outward arrows, "
       "16 legs gone, tips (+-28.68,+20.25), lowest y=-23.66")
@@ -227,20 +239,64 @@ def _intervals(state, y):
             merged.append((a, b))
     return merged
 
-# panel 15 (step 12 done): width above the side corners (y=-10,
-# upper thick triangle) is about twice the width below (y=-30,
-# narrowed lower point); side corners themselves are untouched.
+# panel 15 (step 12 done): width in the upper thick triangle
+# (y=-10) is still well over the width below (y=-30, narrowed
+# lower point), even though the upper triangle's lower corners
+# folded in with the flap.  The side corners (+-20.71, -20.71)
+# are GONE from panels 15/16 (folded onto the centre line); the
+# crease tops on the upper edges (+-13.44, -3.15) are the widest
+# points instead.
 w_upper = _intervals(states[14], -10)[0]
 w_lower = _intervals(states[14], -30)[0]
-assert abs((w_upper[1] - w_upper[0]) - 32.55) < 0.01, w_upper
+assert abs((w_upper[1] - w_upper[0]) - 24.15) < 0.01, w_upper
 assert abs((w_lower[1] - w_lower[0]) - 16.20) < 0.01, w_lower
-assert (w_upper[1] - w_upper[0]) > 1.9 * (w_lower[1] - w_lower[0])
+assert (w_upper[1] - w_upper[0]) > 1.4 * (w_lower[1] - w_lower[0])
 for corner in [(-20.71067811865476, -20.71067811865476),
                (20.71067811865476, -20.71067811865476)]:
-    assert any(math.dist(p, corner) < 1e-6 for p in pts15), corner
-    assert any(math.dist(p, corner) < 1e-6 for p in pts16), corner
+    assert not any(math.dist(p, corner) < 1e-6 for p in pts15), corner
+    assert not any(math.dist(p, corner) < 1e-6 for p in pts16), corner
+for top in [(-13.438055103234525, -3.15301300080052),
+            (13.438055103234525, -3.15301300080052)]:
+    assert any(math.dist(p, top) < 1e-6 for p in pts15), top
+    assert any(math.dist(p, top) < 1e-6 for p in pts16), top
 print(f"step 12 OK: upper width {w_upper[1]-w_upper[0]:.2f} > "
-      f"lower width {w_lower[1]-w_lower[0]:.2f}, side corners untouched")
+      f"lower width {w_lower[1]-w_lower[0]:.2f}, side corners folded in, "
+      f"crease tops (+-13.44,-3.15) widest")
+
+# --- step 12 flap includes the red-marked pieces ---
+# The user marked the small triangles just above the side-corner
+# line: they fold in together with the lower point, because each
+# crease ends on the UPPER edge, not on the side-corner line.
+# (a) drawn creases on panels 11/14 run bottom -> upper edge,
+#     crossing the side-corner line (display y=-20.71) and ending
+#     at y=-3.15, well above it
+for panel in (10, 13):
+    for arrow in vm.history[panel][2]:
+        ends = sorted((_disp(arrow[3]), _disp(arrow[4])),
+                      key=lambda p: p[1])
+        assert math.dist(ends[0], (0.0, -70.71067811865476)) < 1e-6, ends
+        assert abs(abs(ends[1][0]) - 13.438055103234525) < 1e-6, ends
+        assert abs(ends[1][1] - (-3.15301300080052)) < 1e-6, ends
+# (b) after the front fold (panel 12), moved pieces containing the
+#     landing point (0, -16.59) include pieces reaching up to the
+#     crease tops (+-13.44, -3.15) -- the folded-in upper corners
+#     -- and pieces through (+-11.73, -11.73), the folded-in small
+#     triangles above the side-corner line.  If only the lower
+#     faces moved (the old bug), no moved piece would reach above
+#     y=-11.73.
+moved12 = [f for f in states[11].faces
+           if any(math.dist(_disp(p), (0.0, -16.591068104035045)) < 1e-6
+                  for p in f.folded)]
+assert len(moved12) == 10, len(moved12)
+assert max(_disp(p)[1] for f in moved12 for p in f.folded) > -3.2
+for pt in [(-13.438055103234525, -3.15301300080052),
+           (13.438055103234525, -3.15301300080052),
+           (-11.731656763, -11.731656763),
+           (11.731656763, -11.731656763)]:
+    assert any(math.dist(_disp(p), pt) < 1e-6
+               for f in moved12 for p in f.folded), pt
+print("step 12 flap OK: creases end on upper edges (y=-3.15), "
+      "small triangles above side-corner line fold in with flap")
 
 # panel 16: three mountains at y=0 -- thin neck, THICK centre body,
 # thin tail.  The centre interval must be far wider than each side.
