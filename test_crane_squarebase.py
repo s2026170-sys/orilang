@@ -37,12 +37,15 @@ OUTLINES = [
     [(_T, _T), (_A, 50), (0, 0), (50, _A)],
     # 12a front flaps to centre: outline still bird base (back is wide)
     [(_T, _T), (_A, 50), (0, 0), (50, _A)],
-    # 12b turn over
+    # 12b turn over (symbol only, no fold arrows)
     [(_T, _T), (_A, 50), (0, 0), (50, _A)],
-    # 12c back flaps to centre: narrower kite
+    # 12c back flaps to centre: SAME wide bird-base outline as 12b,
+    # carrying the inward arrows (operation panel = pre-state)
+    [(_T, _T), (_A, 50), (0, 0), (50, _A)],
+    # 12d back-fold result / inside-reverse operation panel: narrower kite
     [(0, 0), (32.355211543, 13.401967434), (70.308361424, 69.739399698), (_T, _T),
      (69.739399698, 70.308361424), (13.401967434, 32.355211543)],
-    # 13 inside-reverse neck/tail: the two middle point layers split
+    # 13 neck & tail done (inside-reverse result): the two middle point layers split
     # diagonally outward/up, tips sticking out past the wing outline;
     # wing layers keep the long lower point
     [(0, 0), (32.355211543, 13.401967434), (34.998325124, 17.325389674),
@@ -53,14 +56,14 @@ OUTLINES = [
 ]
 EXPECTED_FOOTPRINT = [10000, 5000, 2500, 3750, 3750, 2500,
                       2500, 2500, 3106.601717798, 3106.601717798, 2071.067811865,
-                      2071.067811865, 2071.067811865, 1354.394329374, 1404.717020542]
-EXPECTED_FACES = [1, 2, 4, 6, 6, 8, 8, 8, 14, 14, 20, 28, 28, 40, 44]
+                      2071.067811865, 2071.067811865, 2071.067811865, 1354.394329374, 1404.717020542]
+EXPECTED_FACES = [1, 2, 4, 6, 6, 8, 8, 8, 14, 14, 20, 28, 28, 28, 40, 44]
 
 problems = validate_source(SRC, outlines=OUTLINES)
 assert not problems, problems
 
 states, vm = panel_states(SRC)
-assert len(states) == 15
+assert len(states) == 16
 for i, state in enumerate(states):
     faces = state.faces
     assert len(faces) == EXPECTED_FACES[i], (i, len(faces))
@@ -130,7 +133,7 @@ print("bird base: tip-to-open = 100 (sheet diagonal)")
 
 # renderer: one fixed scale, panel 1 twice as wide as panel 6 on screen
 svg = render_svg(vm.history, cols=3, cell=240, rotate_deg=45,
-                 labels=[f"{i+1}" for i in range(15)])
+                 labels=[f"{i+1}" for i in range(16)])
 # faces + inset layer-edge outlines + arrowhead triangles + turn symbols
 n_arrows = sum(len(e[2]) if isinstance(e[2], list) else (1 if e[2] else 0)
                for e in vm.history)
@@ -140,8 +143,19 @@ assert svg.count("<polygon") == (sum(EXPECTED_FACES)
                                  + n_arrows + n_turn), svg.count("<polygon")
 assert 'stroke-dasharray="6,4"' in svg  # valley creases dashed
 from crane_labels import panel_label
-labels = [panel_label(i) for i in range(15)]
-assert len(set(labels)) == 15, labels
-assert [int(l.split(".")[0]) for l in labels] == list(range(1, 16)), labels
-print("panel labels unique, auto-numbered 1-15:", labels[-4:])
-print("all crane tests passed (steps 1-13)")
+labels = [panel_label(i) for i in range(16)]
+assert len(set(labels)) == 16, labels
+assert [int(l.split(".")[0]) for l in labels] == list(range(1, 17)), labels
+print("panel labels unique, auto-numbered 1-16:", labels[-4:])
+# panel semantics: operation panel = pre-state + arrows, next = result.
+# Panel 13 (idx12) turn over: symbol panel, no fold arrows.
+# Panel 14 (idx13) back flaps: same wide outline as 13, inward arrows.
+# Panel 15 (idx14) inside reverse: narrow outline, outward arrows.
+# Panel 16 (idx15) result: neck/tail tips outside panel-15 outline.
+assert vm.history[12][0] == "TURN_OVER" and not vm.history[12][2], vm.history[12]
+assert EXPECTED_FOOTPRINT[12] == EXPECTED_FOOTPRINT[13] > EXPECTED_FOOTPRINT[14]
+assert vm.history[13][2] and vm.history[14][2]
+assert EXPECTED_FOOTPRINT[15] > EXPECTED_FOOTPRINT[14]
+print("panel semantics OK: 13 turn-over only, 14 wide+inward, "
+      "15 narrow+outward, 16 neck/tail done")
+print("all crane tests passed (steps 1-13, 16 panels)")

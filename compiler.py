@@ -284,7 +284,7 @@ class VM:
             "faces": lambda: len(self.state.faces) if self.state else 0,
             "crimp": self._crimp, "petal": self._petal,
             "squash": self._squash, "sink": self._sink,
-            "rabbit_ear": self._rabbit_ear, "lift": self._lift, "squash_pocket": self._squash_pocket, "collapse_pocket": self._collapse_pocket, "precrease": self._precrease, "squash_to": self._squash_to, "split_line": self._split_line, "petal_fold": self._petal_fold, "kite_precrease": self._kite_precrease, "annotate_arrow": self._annotate_arrow, "fold_to_center": self._fold_to_center, "reverse_point": self._reverse_point,
+            "rabbit_ear": self._rabbit_ear, "lift": self._lift, "squash_pocket": self._squash_pocket, "collapse_pocket": self._collapse_pocket, "precrease": self._precrease, "squash_to": self._squash_to, "split_line": self._split_line, "petal_fold": self._petal_fold, "kite_precrease": self._kite_precrease, "annotate_arrow": self._annotate_arrow, "fold_to_center": self._fold_to_center, "reverse_point": self._reverse_point, "show": self._show,
         }
     def _attach_arrow(self, arrow):
         # arrow: (src, dst, kind) or (src, dst, kind, crease_a, crease_b);
@@ -434,6 +434,13 @@ class VM:
             self._attach_arrow((src, d, "VALLEY"))
             self.state = self.state.reverse_point(src, d, int(skip), int(take))
         self._record("INSIDE_REVERSE_POINTS")
+    def _show(self):
+        """Record the current state again as its own panel, so the next
+        operation's arrows land on a fresh copy of the pre-operation
+        shape instead of on the previous result/turn-over panel.
+        Rule: an operation panel always shows the pre-operation shape;
+        the following panel shows the result."""
+        self._record("SHOW")
     def _undo(self):
         # restore previous state (precrease and unfold)
         if len(self._states) < 2: raise RuntimeError("nothing to undo")

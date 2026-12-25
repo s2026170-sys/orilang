@@ -2,7 +2,9 @@
 
 Panel numbers are auto-assigned 1..N so no label repeats even where
 one reference step spans several panels; the reference step is shown
-in parentheses.
+in parentheses.  Rule: an operation panel shows the pre-operation
+shape with that operation's arrows/creases; the following panel
+shows the result.  Result panels are labelled "... done".
 """
 LABELS = [
     (1, "fold in half"),
@@ -13,18 +15,17 @@ LABELS = [
     (6, "square base done"),
     (7, "kite precrease, unfold"),
     (8, "lift point, make pocket"),
-    (9, "squash pocket (petal)"),
-    (10, "turn over"),
-    (11, "petal other side: bird base"),
-    (12, "front flaps to centre"),
+    (9, "petal squash done"),
+    (10, "turn over, petal other side"),
+    (11, "bird base, front flaps to centre"),
+    (12, "front flaps done"),
     (12, "turn over"),
     (12, "back flaps to centre"),
     (13, "inside reverse neck/tail"),
+    (13, "neck & tail done"),
 ]
 
 
 def panel_label(idx):
     ref, text = LABELS[idx]
     return f"{idx + 1}. {text} (ref {ref})"
-
-
