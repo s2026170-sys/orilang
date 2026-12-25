@@ -1,0 +1,300 @@
+# Wani 2 (crocodile 2, Shingu Fumiaki, origami-club), 31 steps.
+# Flat range is steps 1-28; 29-31 (open mouth, spread, finished)
+# are 3D shaping and out of scope.
+# Sheet (0,0)-(100,100), white side up; display rotation +45deg
+# gives the reference diamond: (0,0)=bottom, (100,0)=right,
+# (100,100)=top, (0,100)=left.  Colours: FRONT=green in the
+# reference, BACK=white.
+paper(100, BACK);
+# 1: precrease both diagonals and both midlines, unfold
+begin_group();
+precrease((0, 100), (100, 0), VALLEY);
+precrease((0, 0), (100, 100), VALLEY);
+precrease((0, 0), (100, 0), VALLEY);
+precrease((0, 0), (0, 100), VALLEY);
+end_group();
+# 2: fold the left strip to the centre line
+fold_flap([[(0, 50), (50, 50)]], (25, 0), (25, 100), "ALL", "TOP", VALLEY);
+# 3: fold the top down to the centre, unfold (crease y=75)
+precrease((50, 100), (50, 50), VALLEY);
+# 4: open the upper pocket and squash it
+begin_group();
+split_line((25, 75), (50, 50));
+refold(orig_rect(0, 0, 50, 50),
+  [[(0,75),(75,75)], [(75,75),(75,100)], [(75,75),(100,100)], [(75,75),(100,50)]],
+  (50, 100), (0, 50), VALLEY, TOP);
+end_group();
+# 5: open the lower pocket and squash it
+refold(orig_rect(0, 0, 50, 50),
+  [[(75,75),(75,100)], [(75,75),(100,75)], [(75,75),(100,100)], [(75,75),(100,50)]],
+  (0, 50), (50, 50), VALLEY, BOTTOM);
+# 6: precrease the left square for the petal fold.  The square
+# (25,50)-(50,75) is four layers; its outer+inner walls are the
+# top two layers in each triangle.  bundle_at captures those
+# faces by sheet identity, so the same selector still names
+# every split piece after the precreases (front_at would only
+# name the pieces still covering the sample point).  The side
+# corners (50,75) and (25,50) fold to the landing point M on
+# the axis and unfold; the link crease Qlow-Qup is drawn as a
+# crease only, with no arrow along it.
+let walls = union(bundle_at((37.5, 68), 2), bundle_at((37.5, 57), 2));
+begin_group();
+precrease((50.0, 75.0), (32.32233047033631, 67.67766952966369), VALLEY, walls);
+precrease((25.0, 50.0), (32.32233047033631, 67.67766952966369), VALLEY, walls);
+precrease_line((39.64466094067262, 75.0), (25.0, 60.35533905932738), VALLEY, walls);
+end_group();
+# 7: open the pocket and squash it to the tip
+# T=(14.64466094067263, 85.35533905932738).  This is not a
+# petal fold of the outer+inner walls: the side corner
+# N=(50,75) is the material point orig (50,75), which cannot
+# land on M=(32.32233047033631, 67.67766952966369) while the
+# white square stays (its distance to the material point at
+# (100,0) would grow from 90.14 to 95.71), and likewise the
+# outer wall's B corner orig (50,100) cannot land on T.  The
+# tip is the sheet corner orig (100,100): the under-layer
+# square orig (75,75)-(100,100), currently folded onto the
+# left square, flips its central triangle
+# (75,89.64466094067262)-(89.64466094067262,75)-(100,100)
+# across the link line to T-Qup-Qlow, FRONT (green) up.
+# Its two side triangles fold under the tip, and the side
+# triangles they are hinged to -- orig
+# (50,100)-(75,100)-(75,89.64466094067262) in the outer wall
+# and orig (89.64466094067262,75)-(100,50)-(100,75) in the
+# lower inner wall -- fold in under the east half of the
+# kite.  Those four side triangles are the gussets; N and S
+# stay on the outline and every other face stays put, so
+# the result outline is T-Qup-(100,75)-(100,0)-(25,0)-Qlow
+# with green point/bands and white east square.  The three
+# split_lines are the fan/link lines B-Qup, B-Qlow, Qup-Qlow
+# in folded coordinates; splitting the layers of the
+# original-sheet square (50,50)-(100,100) along them
+# creates exactly the gusset faces above in the under
+# layers, without cutting the bands or the white square.  The toggles are the seven original-sheet hinges
+# whose flat/folded state flips: the link, the two fan
+# edges of the central triangle, the two edges joining the
+# side triangles to the outer/lower walls, and the two fan
+# edges of those walls.  place=BOTTOM lands the moved
+# assembly under the staying paper (the gussets under the
+# east kite half and the bands); the above pairs name the
+# weave the toggle set alone does not determine -- each
+# central half (orig points near (85.77,90.66) and
+# (90.66,85.77)) lands above its side gusset (near
+# (83.33,96.55) and (96.55,83.33)), which hinge-graph depth
+# alone would order the other way.  See SPEC section 23.
+begin_group();
+split_line((50, 50), (39.64466094067262, 75),
+  orig_rect(50, 50, 100, 100));
+split_line((50, 50), (25, 60.35533905932738),
+  orig_rect(50, 50, 100, 100));
+split_line((39.64466094067262, 75), (25, 60.35533905932738),
+  orig_rect(50, 50, 100, 100));
+refold(orig_rect(0, 0, 50, 50),
+  [[(75, 89.64466094067262), (89.64466094067262, 75)],
+   [(75, 89.64466094067262), (100, 100)],
+   [(89.64466094067262, 75), (100, 100)],
+   [(75, 89.64466094067262), (75, 100)],
+   [(89.64466094067262, 75), (100, 75)],
+   [(50, 100), (75, 89.64466094067262)],
+   [(100, 50), (89.64466094067262, 75)]],
+  (50, 50), (14.64466094067263, 85.35533905932738),
+  VALLEY, BOTTOM,
+  [[(85.77, 90.66), (83.33, 96.55)],
+   [(90.66, 85.77), (96.55, 83.33)]]);
+end_group();
+# 8: precrease the top and bottom vertices to the centre
+# axis, unfold.  Both vertices land on (62.5,37.5); the
+# crease lines are x+y=137.5 (segment (62.5,75)-(100,37.5),
+# running across the upper band into the white square, as
+# drawn) and x+y=62.5 (segment (25,37.5)-(62.5,0), across
+# the lower band into the white square).  All layers are
+# creased: restricting to the band bundles would stop the
+# drawn segments at the band edges, short of the reference.
+begin_group();
+precrease((100, 75), (62.5, 37.5), VALLEY);
+precrease((25, 0), (62.5, 37.5), VALLEY);
+end_group();
+# 9: open the lower pocket and squash it to the big green
+# triangle A=(75,75), BL=(25,50), BR=(75,0) (base on
+# x+y=75, right edge x=75, left edge BL-A).  Found by the
+# step-7 search (subdivision line + hinge open/folded
+# assignment + outline/top-colour/bent_hinges=0): the
+# pocket hinge orig x=75,y=0..50 opens flat, the diagonal
+# orig (75,50)-(25,0) and the two hinges orig
+# (75,50)-(100,50) and orig (75,50)-(100,25) fold shut.
+# The inner wall plus the white strip (orig x=25..75)
+# flips FRONT-up over the lower half of the triangle, the
+# outer wall (orig x=75..100) moves FRONT-up over the
+# square above the left edge; the bottom vertex material
+# orig (75,0) travels (25,0) -> (75,50).  place=TOP is
+# forced: BOTTOM leaves the triangle BACK-up.  The split
+# line is the base line x+y=75 in the pocket layers only.
+begin_group();
+split_line((25, 50), (75, 0), orig_rect(25, 0, 100, 50));
+refold(union(orig_rect(0, 50, 100, 100), orig_rect(0, 0, 25, 50)),
+  [[(75, 50), (25, 0)], [(75, 0), (75, 50)],
+   [(75, 50), (100, 50)], [(75, 50), (100, 25)]],
+  (25, 0), (75, 50), VALLEY, TOP);
+end_group();
+# 10: fold the big triangle down on the centre axis
+# x+y=100.  The whole pocket bundle orig x=25..100,y=0..50
+# folds: the apex A=(75,75) lands on (25,25), the part
+# above the axis becomes the white (BACK-up) rectangle
+# x=25..75,y=25..50, and the small green triangle
+# (75,25)-(50,25)-(75,0) stays below the base.  Folding
+# only the top layer tears/bends hinges (bent_hinges>0);
+# the bundle fold is flat and crease-clean.  The drawn
+# crease is the axis segment (25,75)-(75,25), as drawn.
+fold_flap([[(75, 75), (25, 25)]], (25, 75), (75, 25),
+  orig_rect(25, 0, 100, 50), TOP, VALLEY);
+# 11: fold the white triangle's bottom vertex (25,25) up
+# to the centre point (50,50) on the dashed line x+y=75
+# (segment (25,50)-(50,25)).  Only the outer-wall material
+# orig x=75..100 folds; folding the whole bundle reverses
+# the step-9 diagonal crease against its record
+# (assignment_disagreements=3).  Result: green small flap
+# triangle (25,50)-(50,25)-(50,50), white small triangle
+# (50,50)-(75,25)-(50,25), green small triangle unchanged.
+fold_flap([[(25, 25), (50, 50)]], (25, 50), (50, 25),
+  orig_rect(75, 0, 100, 50), TOP, VALLEY);
+# 12: precrease the small flap tip (50,25) up to (50,50)
+# and unfold.  The crease y=37.5 is made in the white
+# small triangle's top layer (the layer carrying the tip
+# material orig (75,0)); the drawn segment
+# (50,37.5)-(62.5,37.5) lies in that white triangle, as
+# drawn.
+precrease((50, 25), (50, 50), VALLEY, bundle_at((60, 35), 1));
+# 13: open the small pocket and squash it: the lower body
+# becomes the green trapezoid (25,75)-(75,25)-(75,0)-
+# (25,50) and the white small triangle disappears under
+# FRONT-up material.  Search-found refold: subdivision
+# line y=37.5 in the outer-wall layers (the step-12
+# crease line), toggles orig diagonal (50,0)-(87.5,37.5)
+# and orig (87.5,37.5)-(100,50), place=TOP (BOTTOM leaves
+# the white triangle showing).  The tip material
+# orig (75,0) travels (50,25) -> (75,50).
+begin_group();
+split_line((0, 37.5), (100, 37.5), orig_rect(75, 0, 100, 50));
+refold(union(orig_rect(0, 50, 100, 100), orig_rect(0, 0, 25, 50)),
+  [[(50, 0), (87.5, 37.5)], [(87.5, 37.5), (100, 50)]],
+  (50, 25), (75, 50), VALLEY, TOP);
+end_group();
+# 14: repeat steps 9-13 on the upper side, one group
+# panel.  Written as the net refold of the repeat (the
+# group hides the intermediate shapes either way, and the
+# reference draws a single arrow for the repeat): the
+# upper pocket material orig x=0..50,y=50..100 plus the
+# white strip orig x=0..25,y=0..50 squashes into the
+# upper body, the top vertex (100,75) travelling to
+# (50,25).  Search-found: subdivision line x+y=125 (the
+# mirror of the step-9 base line, drawn dashed in the
+# reference), toggles orig diagonal (0,25)-(50,75) and
+# orig (25,100)-(50,75), landing below the staying back
+# wall at (62.5,54) (BOTTOM leaves white diamond material
+# over the east upper body, TOP leaves part of the upper
+# body BACK-up; the moved paper weaves into the stack).  Result outline
+# T-Qup-(50,75)-(100,25)-(100,0)-(75,0)-(25,50)-Qlow,
+# green body and head, white diamond
+# (75,25)-(100,25)-(100,0)-(75,0) at the east.
+begin_group();
+split_line((50, 75), (100, 25));
+refold(union(orig_rect(25, 0, 100, 50), orig_rect(50, 50, 100, 100)),
+  [[(25, 100), (50, 75)], [(0, 25), (50, 75)]],
+  (100, 75), (50, 25), VALLEY,
+  below(back_at((62.5, 54), 1)));
+end_group();
+# 15: fold the white diamond's right vertex (100,0) left
+# to the diamond centre (87.5,12.5) on the vertical
+# dashed line x-y=87.5 (segment (100,12.5)-(87.5,0);
+# x-y=75 would fold the whole diamond half and leave no
+# white band, against the step-16 diagram).  The whole
+# white-diamond material orig x=0..50,y=0..50 folds,
+# place=TOP: a small green triangle shows east of the
+# remaining white band, as in step 16.
+fold_flap([[(100, 0), (87.5, 12.5)]], (100, 12.5), (87.5, 0),
+  orig_rect(0, 0, 50, 50), TOP, VALLEY);
+
+# 16: precrease the shallow diagonal on the lower side of
+# the white band, from (50,25) to the tail vertex (100,0)
+# (body-axis coordinates u=25,v=75 to u=100,v=100), and
+# unfold.  This is the crease the pocket squash of step
+# 17 folds on.
+precrease_line((50, 25), (100, 0), VALLEY);
+# 17-18: open the centre-right pocket, squash it, and fold
+# the squashed flap behind on the centre line, as one net
+# refold (the intermediate squashed flap of reference
+# step 17 is not a separate panel here: every hinge
+# assignment with the step-18 outline puts the moved paper
+# behind the centre line already, and no centre-line fold
+# of a visible flap from any clean layer order was found;
+# see SPEC).  Search-found: subdivision lines are the
+# step-16 shallow diagonal (50,25)-(100,0) and the centre
+# line (50,50)-(100,0); toggles orig (50,25)-(25/3,25/6),
+# orig (50,25)-(37.5,0) and orig (6.25,0)-(25/3,25/6).
+# The moved paper weaves below the staying back wall at
+# (85,20): place=TOP/BOTTOM both leave a crease-pattern
+# (Maekawa) violation and white showing on the lower
+# body.  Result: lower outline runs diagonally to the
+# green tail point (93.75,6.25), the upper white band remains.
+begin_group();
+split_line((50, 25), (100, 0));
+split_line((50, 50), (100, 0));
+refold(orig_rect(75, 75, 100, 100),
+  [[(50, 25), (8.333333333333334, 4.166666666666667)],
+   [(50, 25), (37.5, 0)],
+   [(6.25, 0), (8.333333333333334, 4.166666666666667)]],
+  (76.04166666666667, 7.291666666666667),
+  (79.79166666666667, 14.791666666666668), VALLEY,
+  below(back_at((85, 20), 1)));
+end_group();
+# 19: repeat steps 16-18 on the upper side, one group
+# panel, again as the net refold.  Subdivision lines are
+# the mirror shallow diagonal (75,50)-(100,0) and the
+# centre line; toggles orig (25,50)-(25/6,25/3), orig
+# (25,50)-(0,37.5) and orig (0,6.25)-(25/6,25/3), landing
+# below the staying material orig x=0..25,y=50..75
+# (TOP/BOTTOM leave crease-pattern violations and white
+# patches).  Result: symmetric green body, green tail
+# point (93.75,6.25), head at the west; a small white patch
+# remains east of the centre on the centre line, against
+# the reference (see SPEC).
+begin_group();
+split_line((75, 50), (100, 0));
+split_line((50, 50), (100, 0));
+refold(orig_rect(75, 75, 100, 100),
+  [[(25, 50), (4.166666666666667, 8.333333333333334)],
+   [(25, 50), (0, 37.5)],
+   [(0, 6.25), (4.166666666666667, 8.333333333333334)]],
+  (92.70833333333333, 23.958333333333332),
+  (85.20833333333333, 20.208333333333332), VALLEY,
+  below(orig_rect(0, 50, 25, 75)));
+end_group();
+# 20: turn over, keeping head west and tail east.
+# turn_over(90) is the rotation that keeps the body axis
+# (head (14.64,85.36) to tail (93.75,6.25)) in place.
+turn_over(90);
+# 21: fold the head tip right to the centre (50,50) on
+# the head-base line Qup-Qlow.  This is a literal flap
+# fold, not the former net refold that folded the head
+# underneath: the top four layers at (25,75) fold over
+# the body, FRONT (green) up, leaving the green kite
+# flap whose east tip is the centre.  That kite is the
+# flap reference step 22 folds back, so the literal
+# layer order is the premise step 22 needs.
+fold_flap([[(14.64466094067263, 85.35533905932738), (50, 50)]],
+  (39.64466094067262, 75), (25, 60.35533905932738),
+  front_at((25, 75), 4), TOP, VALLEY);
+# 22: fold the kite flap's east tip (50,50) back left
+# on the dashed line x-y=-17.67766952966369 (body-axis
+# u=-17.68; segment (28.661165235168845,46.33883476483116)-
+# (53.661165235168845,71.33883476483116)), landing at
+# (32.32233047033631,67.67766952966369).  The moving
+# bundle is the top four layers at (45,55), place=TOP.
+# From the literal step-21 state this is crease-clean;
+# from the former head-underneath net state every
+# insertion left crease_pattern>=1.
+fold_flap([[(50, 50), (32.32233047033631, 67.67766952966369)]],
+  (28.661165235168845, 46.33883476483116),
+  (53.661165235168845, 71.33883476483116),
+  front_at((45, 55), 4), TOP, VALLEY);
+# 23: turn over, keeping head west and tail east.
+turn_over(90);
