@@ -10,7 +10,8 @@
 # that pocket and squash it to a smaller square.
 #
 # open_pocket_squash names the front pocket wall: for the hat
-# it is the far half of the sheet (orig_rect), for the triangle
+# it is the front bundle at the left point (far big triangle +
+# front strip + left small pair -- NOT a sheet half), for the triangle
 # it is the top half of the stack after the back flap was
 # folded up ("TOP_HALF").  The engine checks the wall is half
 # the sheet area and every piece lands rigidly in the square.
@@ -20,9 +21,9 @@ fold_flap([[(0,75),(50,25)]], (50,75), (0,25), "ALL", "TOP", VALLEY);
 fold_flap([[(100,75),(50,25)]], (50,75), (100,25), "ALL", "TOP", VALLEY);
 fold_flap([[(50,0),(50,50)]], (0,25), (100,25), front_at((50,10),1), "TOP", VALLEY);
 show();
-fold_flap([[(50,0),(50,50)]], (0,25), (100,25), back_at((50,10),1), "BOTTOM", VALLEY);
+fold_flap([[(50,0),(50,50)]], (0,25), (100,25), back_at((50,10),1), "BOTTOM", MOUNTAIN);
 show();
-open_pocket_squash((50,75),(0,25),(100,25), orig_rect(0,75,100,150));
+open_pocket_squash((50,75),(0,25),(100,25), front_at((25,40),4));
 fold_flap([[(50,4.2893218813),(50,75)]], (14.6446609407,39.6446609407), (85.3553390593,39.6446609407), front_at((50,10),6), "TOP", VALLEY); mark_turn_over();
 turn_over(0,0);
 fold_flap([[(50,4.2893218813),(50,75)]], (14.6446609407,39.6446609407), (85.3553390593,39.6446609407), front_at((50,10),6), "TOP", VALLEY);
