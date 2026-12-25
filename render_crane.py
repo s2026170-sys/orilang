@@ -1,4 +1,4 @@
-"""Render + validate the crane square-base diagram (reference 1-6).
+"""Render + validate the crane diagram (reference 1-11, bird base).
 
 Usage: python3 render_crane.py [output.svg]
 Writes the SVG and a same-name PNG preview (drawn with PIL from the
@@ -21,6 +21,11 @@ LABELS = [
     "4. first squash done",
     "5. turn over, squash other",
     "6. square base done",
+    "7. kite precrease, unfold",
+    "8. lift point, make pocket",
+    "9. squash pocket (petal)",
+    "10. turn over",
+    "11. petal other side: bird base",
 ]
 
 
@@ -87,21 +92,46 @@ def main():
                     d = math.hypot(gx-x, gy-y) or 1.0
                     inset.append((x + (gx-x)/d*4.0, y + (gy-y)/d*4.0))
                 dr.polygon(inset, outline=(68, 68, 68))
-        if arrow:
-            srcp, dstp, _kind = arrow
-            # crease clipped per face (same rule as the SVG renderer)
+        arrows = arrow if isinstance(arrow, list) else ([arrow] if arrow else [])
+        for arrow in arrows:
+            srcp, dstp, kind = arrow[0], arrow[1], arrow[2]
+            # crease clipped per face; valley dashed, mountain dash-dot
             from orilang import _clip_segment_convex
-            mx, my = (srcp[0] + dstp[0]) / 2, (srcp[1] + dstp[1]) / 2
-            dx, dy = dstp[0] - srcp[0], dstp[1] - srcp[1]
-            norm = math.hypot(dx, dy) or 1.0
-            ux, uy = -dy / norm, dx / norm
-            p = (mx - 1000 * ux, my - 1000 * uy)
-            q = (mx + 1000 * ux, my + 1000 * uy)
+            if len(arrow) >= 5:
+                p, q = arrow[3], arrow[4]
+            else:
+                mx, my = (srcp[0] + dstp[0]) / 2, (srcp[1] + dstp[1]) / 2
+                dx, dy = dstp[0] - srcp[0], dstp[1] - srcp[1]
+                norm = math.hypot(dx, dy) or 1.0
+                ux, uy = -dy / norm, dx / norm
+                p = (mx - 1000 * ux, my - 1000 * uy)
+                q = (mx + 1000 * ux, my + 1000 * uy)
+            dash = [6, 4] if kind == "VALLEY" else [10, 3, 2, 3]
+            color = (37, 99, 235) if kind == "VALLEY" else (220, 38, 38)
+            drawn = set()
             for layer in state.layers:
                 seg = _clip_segment_convex(p, q, layer.poly)
-                if seg and math.dist(*seg) > 1e-9:
-                    dr.line([T(R(seg[0])), T(R(seg[1]))],
-                            fill=(37, 99, 235), width=2)
+                if not seg or math.dist(*seg) < 1e-9:
+                    continue
+                key = tuple(sorted(((round(seg[0][0], 6), round(seg[0][1], 6)),
+                                    (round(seg[1][0], 6), round(seg[1][1], 6)))))
+                if key in drawn:
+                    continue
+                drawn.add(key)
+                a, b = T(R(seg[0])), T(R(seg[1]))
+                length = math.dist(a, b)
+                if length < 1e-9:
+                    continue
+                ux, uy = (b[0]-a[0])/length, (b[1]-a[1])/length
+                pos, di = 0.0, 0
+                while pos < length:
+                    seglen = min(dash[di % len(dash)], length - pos)
+                    if di % 2 == 0:
+                        dr.line([(a[0]+ux*pos, a[1]+uy*pos),
+                                 (a[0]+ux*(pos+seglen), a[1]+uy*(pos+seglen))],
+                                fill=color, width=2)
+                    pos += seglen
+                    di += 1
             rs, rd = R(srcp), R(dstp)
             gc = (sum(pt[0] for pt in allpts) / len(allpts),
                   sum(pt[1] for pt in allpts) / len(allpts))
@@ -120,10 +150,30 @@ def main():
                 y = (1 - t) ** 2 * rs[1] + 2 * (1 - t) * t * ctrl[1] + t ** 2 * rd[1]
                 pts.append(T((x, y)))
             dr.line(pts, fill=(17, 17, 17), width=3)
+            # arrowhead triangle at the end, dot at the tail
             ex, ey = pts[-1]
-            dr.ellipse([ex - 5, ey - 5, ex + 5, ey + 5], fill=(17, 17, 17))
+            tx, ty = ex - pts[-4][0], ey - pts[-4][1]
+            tn = math.hypot(tx, ty) or 1.0
+            tx, ty = tx/tn, ty/tn
+            bx, by = ex - tx*13, ey - ty*13
+            dr.polygon([(ex, ey), (bx - ty*5.5, by + tx*5.5),
+                        (bx + ty*5.5, by - tx*5.5)], fill=(17, 17, 17))
             sx, sy = pts[0]
             dr.ellipse([sx - 4, sy - 4, sx + 4, sy + 4], fill=(17, 17, 17))
+        if entry[0] == "TURN_OVER":
+            # turn-over symbol: circular arrow in the panel corner
+            ccx, ccy, rr = ox + cell - 34, oy + 36, 15
+            arc = [(ccx + rr*math.cos(math.radians(-60 + 300*k/24)),
+                    ccy + rr*math.sin(math.radians(-60 + 300*k/24)))
+                   for k in range(25)]
+            dr.line(arc, fill=(17, 17, 17), width=3)
+            ex, ey = arc[-1]
+            tx, ty = ex - arc[-3][0], ey - arc[-3][1]
+            tn = math.hypot(tx, ty) or 1.0
+            tx, ty = tx/tn, ty/tn
+            bx, by = ex - tx*12, ey - ty*12
+            dr.polygon([(ex, ey), (bx - ty*5.5, by + tx*5.5),
+                        (bx + ty*5.5, by - tx*5.5)], fill=(17, 17, 17))
     png = out.with_suffix(".png")
     img.save(png)
     print(f"wrote {png}")

@@ -1,4 +1,4 @@
-"""Crane reference steps 1-6 (square base) acceptance test.
+"""Crane reference steps 1-11 (square base + petal folds) acceptance test.
 
 Expected outlines are in internal sheet coordinates; the renderer
 rotates every panel +45 degrees for display (panel 1 = reference
@@ -18,6 +18,8 @@ from validate import (panel_states, poly_area, union_area, validate_arrow,
 
 SRC = pathlib.Path("examples/crane.ori2").read_text()
 
+_T = 70.71067811865476   # lifted petal tip coordinate
+_A = 20.71067811865476   # kite crease endpoint on the closed-side edge
 OUTLINES = [
     [(0, 0), (100, 0), (100, 100), (0, 100)],          # 1 sheet
     [(0, 0), (100, 0), (0, 100)],                      # 2 half triangle
@@ -25,28 +27,37 @@ OUTLINES = [
     [(0, 100), (50, 50), (50, 0), (0, 0)],             # 4 square + triangle
     [(100, 0), (50, 50), (0, 50), (0, 0)],             # 5 turned over
     [(0, 0), (50, 0), (50, 50), (0, 50)],              # 6 square base
+    [(0, 0), (50, 0), (50, 50), (0, 50)],              # 7 kite precrease
+    [(0, 0), (50, 0), (50, 50), (0, 50)],              # 8 lift point
+    # 9 petal done: tip T, crease ends A/B, back flap square corners
+    [(_T, _T), (_A, 50), (0, 50), (0, 0), (50, 0), (50, _A)],
+    # 10 turned over (mirrored, rotated back to vertical working pose)
+    [(_T, _T), (_A, 50), (0, 50), (0, 0), (50, 0), (50, _A)],
+    # 11 bird base: both petals done, narrow kite tip/crease-ends/open
+    [(_T, _T), (_A, 50), (0, 0), (50, _A)],
 ]
-EXPECTED_FOOTPRINT = [10000, 5000, 2500, 3750, 3750, 2500]
-EXPECTED_FACES = [1, 2, 4, 6, 6, 8]
+EXPECTED_FOOTPRINT = [10000, 5000, 2500, 3750, 3750, 2500,
+                      2500, 2500, 3106.601717798, 3106.601717798, 2071.067811865]
+EXPECTED_FACES = [1, 2, 4, 6, 6, 8, 8, 8, 14, 14, 20]
 
 problems = validate_source(SRC, outlines=OUTLINES)
 assert not problems, problems
 
 states, vm = panel_states(SRC)
-assert len(states) == 6
+assert len(states) == 11
 for i, state in enumerate(states):
     faces = state.faces
     assert len(faces) == EXPECTED_FACES[i], (i, len(faces))
     total = sum(poly_area(f.folded) for f in faces)
     assert abs(total - 10000) < 1e-9, (i, total)
     footprint = union_area([f.folded for f in faces])
-    assert abs(footprint - EXPECTED_FOOTPRINT[i]) < 1e-9, (i, footprint)
+    assert abs(footprint - EXPECTED_FOOTPRINT[i]) < 1e-6, (i, footprint)
     print(f"panel {i+1}: faces={len(faces)} face-area={total:.1f} "
           f"footprint={footprint:.1f} outline-area={poly_area(OUTLINES[i]):.1f}")
 
 # final square base: side 50, diagonal 100/sqrt(2), 4 layers per half,
 # top faces are the BACK (white) side, as expected starting FRONT up
-final = states[-1].faces
+final = states[5].faces
 xs = [p[0] for f in final for p in f.folded]
 ys = [p[1] for f in final for p in f.folded]
 assert all(abs(a-b) < 1e-9 for a, b in zip((min(xs), max(xs), min(ys), max(ys)), (0, 50, 0, 50)))
@@ -78,7 +89,7 @@ stretched = [Face([(0, 0), (100, 0), (100, 100), (0, 100)],
 assert any("not rigid" in p for p in validate_state(stretched))
 
 # a leftover flap sticking out of the expected outline is rejected
-leftover = states[-1].faces + [Face([(0, 0), (50, 0), (50, 50)],
+leftover = states[5].faces + [Face([(0, 0), (50, 0), (50, 50)],
                                     (1, 0, 0, 1, -60, 60))]
 assert validate_state(leftover, outline=OUTLINES[-1])
 
@@ -95,9 +106,21 @@ try:
 except Exception as e:
     assert "collapse_pocket" in str(e), e
 
+# bird base (panel 11): narrow kite, tip-to-open distance = sheet diagonal
+bird = states[-1].faces
+pts = [p for f in bird for p in f.folded]
+assert abs(max(math.dist(p, q) for p in pts for q in pts) - 100) < 1e-6
+print("bird base: tip-to-open = 100 (sheet diagonal)")
+
 # renderer: one fixed scale, panel 1 twice as wide as panel 6 on screen
 svg = render_svg(vm.history, cols=3, cell=240, rotate_deg=45,
-                 labels=[f"{i+1}" for i in range(6)])
-# faces + one inset layer-edge outline per non-top layer
-assert svg.count("<polygon") == sum(EXPECTED_FACES) + sum(f-1 for f in EXPECTED_FACES)
-print("all crane square-base tests passed")
+                 labels=[f"{i+1}" for i in range(11)])
+# faces + inset layer-edge outlines + arrowhead triangles + turn symbols
+n_arrows = sum(len(e[2]) if isinstance(e[2], list) else (1 if e[2] else 0)
+               for e in vm.history)
+n_turn = sum(1 for e in vm.history if e[0] == "TURN_OVER")
+assert svg.count("<polygon") == (sum(EXPECTED_FACES)
+                                 + sum(f-1 for f in EXPECTED_FACES)
+                                 + n_arrows + n_turn), svg.count("<polygon")
+assert 'stroke-dasharray="6,4"' in svg  # valley creases dashed
+print("all crane square-base + petal tests passed")

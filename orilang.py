@@ -277,34 +277,39 @@ def render_svg(history, cols=3, cell=240, rotate_deg=0.0, labels=None,
                 parts.append(f'<polygon points="{ipts}" fill="none" '
                              f'stroke="#444" stroke-width="0.9" '
                              f'stroke-linejoin="round"/>')
-        if arrow:
-            src, dst, kind = arrow
+        arrows = arrow if isinstance(arrow, list) else ([arrow] if arrow else [])
+        for arrow in arrows:
+            src, dst, kind = arrow[0], arrow[1], arrow[2]
+            # valley = blue dashed, mountain = red dash-dot
             dash = "6,4" if kind == "VALLEY" else "10,3,2,3"
             color = "#2563eb" if kind == "VALLEY" else "#dc2626"
-            # crease: perpendicular bisector of src->dst, clipped per face
-            mx, my = (src[0]+dst[0])/2, (src[1]+dst[1])/2
-            dx, dy = dst[0]-src[0], dst[1]-src[1]
-            norm = math.hypot(dx, dy) or 1.0
-            ux, uy = -dy/norm, dx/norm
-            p = (mx - 1000*ux, my - 1000*uy); q = (mx + 1000*ux, my + 1000*uy)
+            if len(arrow) >= 5:
+                # explicit crease segment, clipped per face
+                p, q = arrow[3], arrow[4]
+            else:
+                # crease: perpendicular bisector of src->dst, clipped per face
+                mx, my = (src[0]+dst[0])/2, (src[1]+dst[1])/2
+                dx, dy = dst[0]-src[0], dst[1]-src[1]
+                norm = math.hypot(dx, dy) or 1.0
+                ux, uy = -dy/norm, dx/norm
+                p = (mx - 1000*ux, my - 1000*uy); q = (mx + 1000*ux, my + 1000*uy)
             drawn = set()
             for layer in st.layers:
                 seg = _clip_segment_convex(p, q, layer.poly)
                 if not seg or math.dist(*seg) < 1e-9:
                     continue
-                key = tuple(sorted((round(seg[0][0], 6), round(seg[0][1], 6),
-                                    round(seg[1][0], 6), round(seg[1][1], 6))))
+                key = tuple(sorted(((round(seg[0][0], 6), round(seg[0][1], 6)),
+                                    (round(seg[1][0], 6), round(seg[1][1], 6)))))
                 if key in drawn:
                     continue
                 drawn.add(key)
                 x1, y1 = T(R(seg[0])); x2, y2 = T(R(seg[1]))
                 parts.append(f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" '
                              f'stroke="{color}" stroke-width="1.8" stroke-dasharray="{dash}"/>')
-            # curved arrow src -> dst bending toward the paper centroid
+            # curved arrow src -> dst bending toward the paper centroid;
+            # tail is a dot, head is a filled triangle polygon
             rs, rd = R(src), R(dst)
             sx, sy = T(rs); ex, ey = T(rd)
-            # bend toward the paper: control point offset perpendicular
-            # to the arrow, on the side of the face-centroid average
             gc = (sum(pt[0] for pt in allpts)/len(allpts),
                   sum(pt[1] for pt in allpts)/len(allpts))
             mxr, myr = (rs[0]+rd[0])/2, (rs[1]+rd[1])/2
@@ -317,7 +322,39 @@ def render_svg(history, cols=3, cell=240, rotate_deg=0.0, labels=None,
             ctrlx, ctrly = T(ctrl)
             parts.append(f'<path d="M {sx:.1f} {sy:.1f} Q {ctrlx:.1f} {ctrly:.1f} '
                          f'{ex:.1f} {ey:.1f}" fill="none" stroke="#111" '
-                         f'stroke-width="2.4" marker-end="url(#arr)"/>')
+                         f'stroke-width="2.4"/>')
+            # arrowhead triangle along the end tangent (ctrl -> end)
+            tx, ty = ex - ctrlx, ey - ctrly
+            tn = math.hypot(tx, ty) or 1.0
+            tx, ty = tx/tn, ty/tn
+            head_len, head_w = 13.0, 5.5
+            bx, by = ex - tx*head_len, ey - ty*head_len
+            h1 = (bx - ty*head_w, by + tx*head_w)
+            h2 = (bx + ty*head_w, by - tx*head_w)
+            parts.append(f'<polygon points="{ex:.1f},{ey:.1f} '
+                         f'{h1[0]:.1f},{h1[1]:.1f} {h2[0]:.1f},{h2[1]:.1f}" '
+                         f'fill="#111"/>')
             parts.append(f'<circle cx="{sx:.1f}" cy="{sy:.1f}" r="3.5" fill="#111"/>')
+        if name == "TURN_OVER":
+            # turn-over symbol: circular arrow in the panel corner, so
+            # the mirrored state is not mistaken for a new shape
+            ccx, ccy, rr = ox + cell - 34, oy + 36, 15
+            arc_pts = []
+            for k in range(25):
+                ang = math.radians(-60 + 300 * k / 24)
+                arc_pts.append((ccx + rr*math.cos(ang), ccy + rr*math.sin(ang)))
+            d = "M " + " L ".join(f"{x:.1f} {y:.1f}" for x, y in arc_pts)
+            parts.append(f'<path d="{d}" fill="none" stroke="#111" '
+                         f'stroke-width="2.6"/>')
+            (ex, ey), (px_, py_) = arc_pts[-1], arc_pts[-3]
+            tx, ty = ex - px_, ey - py_
+            tn = math.hypot(tx, ty) or 1.0
+            tx, ty = tx/tn, ty/tn
+            bx, by = ex - tx*12, ey - ty*12
+            h1 = (bx - ty*5.5, by + tx*5.5)
+            h2 = (bx + ty*5.5, by - tx*5.5)
+            parts.append(f'<polygon points="{ex:.1f},{ey:.1f} '
+                         f'{h1[0]:.1f},{h1[1]:.1f} {h2[0]:.1f},{h2[1]:.1f}" '
+                         f'fill="#111"/>')
     parts.append("</svg>")
     return "\n".join(parts)

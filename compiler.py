@@ -284,12 +284,16 @@ class VM:
             "faces": lambda: len(self.state.faces) if self.state else 0,
             "crimp": self._crimp, "petal": self._petal,
             "squash": self._squash, "sink": self._sink,
-            "rabbit_ear": self._rabbit_ear, "lift": self._lift, "squash_pocket": self._squash_pocket, "precrease": self._precrease, "squash_to": self._squash_to, "split_line": self._split_line,
+            "rabbit_ear": self._rabbit_ear, "lift": self._lift, "squash_pocket": self._squash_pocket, "collapse_pocket": self._collapse_pocket, "precrease": self._precrease, "squash_to": self._squash_to, "split_line": self._split_line, "petal_fold": self._petal_fold, "kite_precrease": self._kite_precrease, "annotate_arrow": self._annotate_arrow,
         }
     def _attach_arrow(self, arrow):
+        # arrow: (src, dst, kind) or (src, dst, kind, crease_a, crease_b);
+        # a panel may carry several arrows (list)
         if self.history:
-            name, layers, _ = self.history[-1]
-            self.history[-1] = (name, layers, arrow)
+            name, layers, old = self.history[-1]
+            arrows = old if isinstance(old, list) else ([old] if old else [])
+            arrows.append(arrow)
+            self.history[-1] = (name, layers, arrows)
     def _record(self, name, push=True, arrow=None):
         if push:
             if not hasattr(self, "_states"): self._states = []
@@ -297,8 +301,8 @@ class VM:
         self.history.append((name, self.state.to_layers(), arrow))
     def _paper(self, size=100):
         self.state = FaceState.paper(float(size)); self._record("PAPER")
-    def _turn_over(self):
-        self.state = self.state.turn_over(); self._record("TURN_OVER")
+    def _turn_over(self, rotate_deg=0):
+        self.state = self.state.turn_over(float(rotate_deg)); self._record("TURN_OVER")
     def _rotate(self, deg):
         self.state = self.state.rotate(float(deg)); self._record("ROTATE")
     def _fold_p2p(self, src, dst, kind="VALLEY", layers="ALL", place="AUTO"):
@@ -356,6 +360,12 @@ class VM:
         self._attach_arrow((tuple(corner), tuple(apex), "VALLEY"))
         self.state = self.state.squash_pocket(tuple(apex), tuple(corner), tuple(inside))
         self._record("SQUASH_POCKET")
+    def _collapse_pocket(self, apex, corner, base):
+        # arrow: pocket corner lands on base; crease is its perpendicular
+        # bisector clipped to the paper (apex -> midpoint(corner, base))
+        self._attach_arrow((tuple(corner), tuple(base), "VALLEY"))
+        self.state = self.state.collapse_pocket(tuple(apex), tuple(corner), tuple(base))
+        self._record("SQUASH_POCKET")
     def _precrease(self, src, dst, layers="ALL"):
         """Fold to make a crease (paper bends), usually followed by undo()."""
         self._attach_arrow((tuple(src), tuple(dst), "VALLEY"))
@@ -370,6 +380,35 @@ class VM:
     def _split_line(self, a, b, layers="ALL"):
         self.state = self.state.split_line(tuple(a), tuple(b), layers)
         self._record("CREASE")
+    def _petal_fold(self, closed, open_pt, left, right):
+        # lift arrow goes on the previous panel: open point up to closed,
+        # crease is the hinge line A-B (not the arrow's bisector)
+        import math as _m
+        C, O, L, R = (tuple(map(float, p)) for p in (closed, open_pt, left, right))
+        frac = _m.sqrt(2) - 1
+        A = (L[0] + (C[0]-L[0])*frac, L[1] + (C[1]-L[1])*frac)
+        B = (R[0] + (C[0]-R[0])*frac, R[1] + (C[1]-R[1])*frac)
+        if not (self.history and self.history[-1][2]):
+            self._attach_arrow((O, C, "VALLEY", A, B))
+        self.state = self.state.petal_fold(C, O, L, R)
+        self._record("PETAL_FOLD")
+    def _kite_precrease(self, closed, open_pt, left, right):
+        """Panel: kite-fold both side corners to the centre line and
+        unfold (reference step 7). State unchanged; arrows show the
+        corners landing on M, creases are open->A and open->B."""
+        import math as _m
+        C, O, L, R = (tuple(map(float, p)) for p in (closed, open_pt, left, right))
+        frac = _m.sqrt(2) - 1
+        A = (L[0] + (C[0]-L[0])*frac, L[1] + (C[1]-L[1])*frac)
+        B = (R[0] + (C[0]-R[0])*frac, R[1] + (C[1]-R[1])*frac)
+        M = (O[0] + (C[0]-O[0])/_m.sqrt(2), O[1] + (C[1]-O[1])/_m.sqrt(2))
+        self._record("KITE_PRECREASE", arrow=[(L, M, "VALLEY", O, A),
+                                              (R, M, "VALLEY", O, B)])
+    def _annotate_arrow(self, src, dst, crease_a, crease_b):
+        """Panel with the same state and one arrow (e.g. lift the point,
+        reference step 8, before the squash panel)."""
+        self._record("ANNOTATE", arrow=[(tuple(src), tuple(dst), "VALLEY",
+                                         tuple(crease_a), tuple(crease_b))])
     def _undo(self):
         # restore previous state (precrease and unfold)
         if len(self._states) < 2: raise RuntimeError("nothing to undo")

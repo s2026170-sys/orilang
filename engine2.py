@@ -177,10 +177,263 @@ class FaceState:
         faces.append(Face(f.orig, compose(refl, f.mat)))
         return FaceState(faces, self.size)
 
+    def collapse_pocket(self, apex, corner, base):
+        """Open the top pocket flap of a folded triangle and squash it flat.
+
+        This is the square-base (preliminary base) collapse, defined as a
+        face-graph rewrite, not a hand-drawn outline:
+
+        - The current outline must be the right-isosceles triangle
+          apex/corner/base (apex = sheet centre, corner and base = the two
+          stacked sheet-corner points, |apex-corner| = |apex-base| and
+          |corner-base| = sheet side).  The top two faces must be the two
+          quarter-sheet faces forming one pocket wall pair (one half of
+          the sheet); the remaining faces stay where they are.
+        - Each flap quarter is split along the new crease from the sheet
+          centre to the midpoint of its sheet edge.  In folded space that
+          crease is apex -> midpoint(corner, base).
+        - Each resulting half-quarter (centre / sheet corner / edge
+          midpoint) is rigidly mapped to a half of the target square
+          apex / M / base / X, where M = midpoint(corner, base) and
+          X = apex + base - M: centre -> apex, sheet corner -> base,
+          edge midpoint -> M or X.  The lower pocket wall keeps the half
+          it already occupies (its base-side half does not move); the top
+          wall, the one lifted by the corner, spreads to the other half.
+          The corner therefore lands exactly on base.
+        - The target square has side size/2 and diagonal size/sqrt(2).
+          Every mapping is checked to be an isometry, total face area is
+          conserved, and every orig-shared edge of two faces must land on
+          the same folded segment (no torn hinge).  If any check fails
+          the operation raises instead of producing a plausible outline.
+
+        Layer order: staying faces keep their order at the bottom; flap
+        halves that contain base come next, then flap halves that contain
+        corner (they fold down over the base halves).
+        """
+        apex, corner, base = (tuple(map(float, p)) for p in (apex, corner, base))
+        s = self.size
+        tol = 1e-6
+        def close(p, q): return math.dist(p, q) < 1e-6
+        if abs(math.dist(apex, corner) - math.dist(apex, base)) > tol:
+            raise ValueError("collapse_pocket: apex must be equidistant from corner and base")
+        if abs(math.dist(corner, base) - s) > 1e-6:
+            raise ValueError("collapse_pocket: corner-base must be one sheet side")
+        if abs(math.dist(apex, base) - s / math.sqrt(2)) > 1e-6:
+            raise ValueError("collapse_pocket: apex-base must be half the sheet diagonal")
+        mid = ((corner[0] + base[0]) / 2, (corner[1] + base[1]) / 2)
+        far = (apex[0] + base[0] - mid[0], apex[1] + base[1] - mid[1])
+        # target must be a square apex-mid-base-far of side s/2
+        for p, q in [(apex, mid), (mid, base), (base, far), (far, apex)]:
+            if abs(math.dist(p, q) - s / 2) > 1e-6:
+                raise ValueError("collapse_pocket: derived target is not a square of side size/2")
+        if len(self.faces) < 4:
+            raise ValueError("collapse_pocket: need a pocket flap over a staying flap")
+        flap, stay = self.faces[-2:], self.faces[:-2]
+        centre = (s / 2, s / 2)
+        sheet_corners = [(0.0, 0.0), (s, 0.0), (s, s), (0.0, s)]
+        for f in flap:
+            if len(f.folded) != 3 or not all(
+                    any(close(p, q) for p in f.folded) for q in (apex, corner, base)):
+                raise ValueError("collapse_pocket: top two faces must form the apex/corner/base triangle")
+            if not any(close(p, centre) for p in f.orig):
+                raise ValueError("collapse_pocket: flap face does not contain the sheet centre")
+            if sum(any(close(p, c) for c in sheet_corners) for p in f.orig) != 2:
+                raise ValueError("collapse_pocket: flap face is not a quarter of the sheet")
+        if shared_edge(flap[0], flap[1]) is None:
+            raise ValueError("collapse_pocket: flap faces are not connected (not one pocket)")
+        # lower wall -> mid half (stationary base-side half), top wall -> far half
+        targets = [mid, far]
+        lower_halves, upper_halves = [], []
+        for face, side_pt in zip(flap, targets):
+            corners = [p for p in face.orig if not close(p, centre)]
+            edge_mid = ((corners[0][0] + corners[1][0]) / 2,
+                        (corners[0][1] + corners[1][1]) / 2)
+            for keep_pos in (True, False):
+                part = clip(face.orig, centre, edge_mid, keep_pos)
+                if not part:
+                    raise ValueError("collapse_pocket: crease does not split a flap face")
+                corner_orig = [p for p in part if any(close(p, c) for c in corners)]
+                if len(corner_orig) != 1:
+                    raise ValueError("collapse_pocket: split face must hold exactly one sheet corner")
+                # rigid map centre->apex, sheet corner->base, edge midpoint->side_pt
+                src = [centre, corner_orig[0], edge_mid]
+                dst = [apex, base, side_pt]
+                (x1, y1), (x2, y2), (x3, y3) = src
+                (u1, v1), (u2, v2), (u3, v3) = dst
+                den = (x2 - x1) * (y3 - y1) - (x3 - x1) * (y2 - y1)
+                a = ((u2 - u1) * (y3 - y1) - (u3 - u1) * (y2 - y1)) / den
+                b = ((u3 - u1) * (x2 - x1) - (u2 - u1) * (x3 - x1)) / den
+                c = ((v2 - v1) * (y3 - y1) - (v3 - v1) * (y2 - y1)) / den
+                d = ((v3 - v1) * (x2 - x1) - (v2 - v1) * (x3 - x1)) / den
+                mat = (a, b, c, d, u1 - a * x1 - b * y1, v1 - c * x1 - d * y1)
+                # isometry: columns orthonormal, |det| = 1 (no stretching paper)
+                if (abs(a * a + c * c - 1) > 1e-9 or abs(b * b + d * d - 1) > 1e-9
+                        or abs(a * b + c * d) > 1e-9 or abs(abs(a * d - b * c) - 1) > 1e-9):
+                    raise ValueError("collapse_pocket: mapping is not rigid (would stretch paper)")
+                nf = Face(part, mat)
+                # upper half = the one whose current position contains corner
+                if any(close(p, corner) for p in face.folded) and \
+                        math.dist(apply(face.mat, corner_orig[0]), corner) < 1e-6:
+                    upper_halves.append(nf)
+                else:
+                    lower_halves.append(nf)
+        faces = list(stay) + lower_halves + upper_halves
+        # area conservation and hinge coincidence for the whole state
+        total = sum(area(f.folded) for f in faces)
+        if abs(total - s * s) > 1e-6:
+            raise ValueError(f"collapse_pocket: face area {total} != sheet area {s * s}")
+        for i in range(len(faces)):
+            for j in range(i + 1, len(faces)):
+                edge = shared_edge(faces[i], faces[j])
+                if edge is None:
+                    continue
+                p = [apply(faces[i].mat, edge[0]), apply(faces[i].mat, edge[1])]
+                q = [apply(faces[j].mat, edge[0]), apply(faces[j].mat, edge[1])]
+                d = min(max(math.dist(p[0], q[0]), math.dist(p[1], q[1])),
+                        max(math.dist(p[0], q[1]), math.dist(p[1], q[0])))
+                if d > 1e-6:
+                    raise ValueError(
+                        f"collapse_pocket: hinge between faces {i} and {j} would tear "
+                        f"(shared edge lands {d:.3f} apart)")
+        return FaceState(faces, self.size)
+
+
+    def petal_fold(self, closed, open_pt, left, right):
+        """Petal fold of the front flap of a square base (bird base half).
+
+        Geometry (folded square closed/open/left/right, side s):
+        kite creases open->A and open->B, where A,B lie on the
+        closed-left / closed-right edges at fraction sqrt(2)-1 from
+        left/right; M is the point on open->closed at distance s from
+        open (left and right land on M); T is open reflected across
+        line A-B (the lifted tip, beyond closed).
+
+        Face-graph rewrite, not an outline morph:
+        - outer walls (top two faces): split by the kite creases and
+          hinge A-B into side pieces open-left-A / open-right-B, which
+          land on T-M-A / T-M-B; central pieces land on T-A-B; the
+          closed-side pieces A-closed-B stay.
+        - inner walls (next two faces): the left/right corner pieces
+          left-A-open / right-B-open reflect across creases A-open /
+          B-open onto M-A-open / M-B-open (their corner lands on M,
+          sharing the moved edge M-A / M-B with the outer walls);
+          the rest stays, so the diagonal hinge to the back flap
+          never moves.
+        - back flap faces stay.
+        Every piece map is checked rigid, total area conserved, and
+        every orig-shared edge must land on the same folded segment
+        (no torn hinge); otherwise the fold raises.
+        """
+        C, O, L, R = (tuple(map(float, p)) for p in (closed, open_pt, left, right))
+        s = math.dist(O, L)
+        if s <= 0:
+            raise ValueError("petal_fold: degenerate square base")
+        for p, q, d in [(O, R, s), (L, C, s), (R, C, s), (O, C, s * math.sqrt(2))]:
+            if abs(math.dist(p, q) - d) > 1e-6:
+                raise ValueError("petal_fold: points do not form a square base")
+        frac = math.sqrt(2) - 1
+        A = (L[0] + (C[0] - L[0]) * frac, L[1] + (C[1] - L[1]) * frac)
+        B = (R[0] + (C[0] - R[0]) * frac, R[1] + (C[1] - R[1]) * frac)
+        M = (O[0] + (C[0] - O[0]) / math.sqrt(2),
+             O[1] + (C[1] - O[1]) / math.sqrt(2))
+        T = (O[0] + (C[0] - O[0]) * math.sqrt(2),
+             O[1] + (C[1] - O[1]) * math.sqrt(2))
+        if len(self.faces) < 8:
+            raise ValueError("petal_fold: need a square base (front and back flaps)")
+        stay, inner, outer = self.faces[:-4], self.faces[-4:-2], self.faces[-2:]
+
+        def contains(face, pt):
+            return any(math.dist(p, pt) < 1e-6 for p in face.folded)
+        for group, name in [(outer, "outer"), (inner, "inner")]:
+            for face in group:
+                if not (contains(face, O) and contains(face, C)
+                        and (contains(face, L) or contains(face, R))):
+                    raise ValueError(
+                        f"petal_fold: {name} wall is not a square-base flap half")
+        inner_l = [f for f in inner if contains(f, L)]
+        inner_r = [f for f in inner if contains(f, R)]
+        if len(inner_l) != 1 or len(inner_r) != 1:
+            raise ValueError("petal_fold: inner walls do not form left/right halves")
+
+        def affine(src, dst):
+            (x1, y1), (x2, y2), (x3, y3) = src
+            (u1, v1), (u2, v2), (u3, v3) = dst
+            den = (x2 - x1) * (y3 - y1) - (x3 - x1) * (y2 - y1)
+            a = ((u2 - u1) * (y3 - y1) - (u3 - u1) * (y2 - y1)) / den
+            b = ((u3 - u1) * (x2 - x1) - (u2 - u1) * (x3 - x1)) / den
+            c = ((v2 - v1) * (y3 - y1) - (v3 - v1) * (y2 - y1)) / den
+            d = ((v3 - v1) * (x2 - x1) - (v2 - v1) * (x3 - x1)) / den
+            if (abs(a * a + c * c - 1) > 1e-9 or abs(b * b + d * d - 1) > 1e-9
+                    or abs(a * b + c * d) > 1e-9
+                    or abs(abs(a * d - b * c) - 1) > 1e-9):
+                raise ValueError("petal_fold: piece map is not rigid")
+            return (a, b, c, d, u1 - a * x1 - b * y1, v1 - c * x1 - d * y1)
+
+        def clip_poly(poly, region):
+            signed = sum(region[i][0] * region[(i + 1) % len(region)][1]
+                         - region[(i + 1) % len(region)][0] * region[i][1]
+                         for i in range(len(region)))
+            pts = region if signed > 0 else region[::-1]
+            out = poly
+            for i in range(len(pts)):
+                out = clip(out, pts[i], pts[(i + 1) % len(pts)], True)
+                if not out:
+                    break
+            return out
+
+        def piece(face, region, dst_tri):
+            pf = clip_poly(face.folded, region)
+            if not pf or area(pf) < 1e-9:
+                return None
+            inv = invert(face.mat)
+            po = [apply(inv, p) for p in pf]
+            return Face(po, compose(affine(region[:3], dst_tri), face.mat))
+
+        regions = [([O, L, A], [T, M, A]), ([O, R, B], [T, M, B]),
+                   ([O, A, B], [T, A, B]), ([A, C, B], [A, C, B])]
+        outer_by_region = {0: [], 1: [], 2: [], 3: []}
+        for face in outer:
+            for ri, (src, dst) in enumerate(regions):
+                pc = piece(face, src, dst)
+                if pc:
+                    outer_by_region[ri].append(pc)
+        inner_rest, inner_moved = [], []
+        for face, src_piece, dst_piece, rest in [
+                (inner_l[0], [L, A, O], [M, A, O], [O, C, A]),
+                (inner_r[0], [R, B, O], [M, B, O], [O, C, B])]:
+            moved = piece(face, src_piece, dst_piece)
+            stayed = piece(face, rest, rest)
+            if not moved or not stayed:
+                raise ValueError("petal_fold: inner wall does not split as expected")
+            inner_moved.append(moved)
+            inner_rest.append(stayed)
+        faces = (list(stay) + inner_rest + outer_by_region[3] + inner_moved
+                 + outer_by_region[2] + outer_by_region[0] + outer_by_region[1])
+        total = sum(area(f.folded) for f in faces)
+        if abs(total - self.size * self.size) > 1e-6:
+            raise ValueError(f"petal_fold: face area {total} != sheet area")
+        for i in range(len(faces)):
+            for j in range(i + 1, len(faces)):
+                edge = shared_edge(faces[i], faces[j])
+                if edge is None:
+                    continue
+                p = [apply(faces[i].mat, edge[0]), apply(faces[i].mat, edge[1])]
+                q = [apply(faces[j].mat, edge[0]), apply(faces[j].mat, edge[1])]
+                d = min(max(math.dist(p[0], q[0]), math.dist(p[1], q[1])),
+                        max(math.dist(p[0], q[1]), math.dist(p[1], q[0])))
+                if d > 1e-6:
+                    raise ValueError(
+                        f"petal_fold: hinge between faces {i} and {j} would "
+                        f"tear (shared edge lands {d:.3f} apart)")
+        return FaceState(faces, self.size)
+
     def squash_to(self, src_tri, dst_tri):
-        """Squash a pocket flap: top layer triangle src_tri is mapped onto
-        dst_tri (affine). Used when opening+squashing changes the flap
-        shape in a way a single fold cannot express."""
+        """DEPRECATED: map top layer triangle src_tri onto dst_tri.
+
+        Kept only so old programs fail loudly: the affine map must be a
+        rigid motion.  The crane's old squash_to calls stretched faces
+        (target diagonal longer than the sheet) and are now rejected.
+        Use collapse_pocket for a real pocket squash."""
         # pick topmost face whose folded polygon matches src_tri
         def matches(face):
             pts = face.folded
@@ -199,6 +452,11 @@ class FaceState:
         c = ((v2-v1)*(y3-y1)-(v3-v1)*(y2-y1))/den
         d = ((v3-v1)*(x2-x1)-(v2-v1)*(x3-x1))/den
         e = u1-a*x1-b*y1; f = v1-c*x1-d*y1
+        if (abs(a*a+c*c-1) > 1e-9 or abs(b*b+d*d-1) > 1e-9
+                or abs(a*b+c*d) > 1e-9 or abs(abs(a*d-b*c)-1) > 1e-9):
+            raise ValueError(
+                "squash_to: target triangle is not congruent to the source "
+                "(affine map would stretch paper); use collapse_pocket")
         faces = list(self.faces); face = faces.pop(i)
         faces.append(Face(face.orig, compose((a,b,c,d,e,f), face.mat)))
         return FaceState(faces, self.size)
@@ -209,10 +467,14 @@ class FaceState:
         a = (mid[0]-d[1], mid[1]+d[0]); b = (mid[0]+d[1], mid[1]-d[0])
         return self.fold_line(a, b, side_of(src,a,b) > 0, kind, layers, place, allow_bend)
 
-    def turn_over(self):
+    def turn_over(self, rotate_deg=0.0):
+        """Flip the model over, optionally rotating it in the plane to
+        the working orientation for the next step (one diagram panel)."""
         s = self.size
         flip: Mat = (-1,0,0,1,s,0)
-        return FaceState([Face(f.orig, compose(flip, f.mat)) for f in reversed(self.faces)], s)
+        state = FaceState([Face(f.orig, compose(flip, f.mat))
+                           for f in reversed(self.faces)], s)
+        return state.rotate(rotate_deg) if rotate_deg else state
 
     def rotate(self, deg):
         c = self.size/2; r = math.radians(deg)
