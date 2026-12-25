@@ -1,48 +1,42 @@
 # Balloon (fuusen / waterbomb), traditional model, flat steps only.
 # Inflating it (3D shaping) is out of scope.
 #
-# PARTIAL / APPROXIMATE in two named places, do not read as done:
-# (1) Reference steps 1-5 precrease both diagonals and a midline
-#     and collapse the sheet into the waterbomb-base triangle.
-#     There is no collapse_waterbomb primitive and undo() does not
-#     retain creases, so panel 1-2 here fold the diagonal behind
-#     (MOUNTAIN) to reach the same flat triangle state.  The flat
-#     state and all later flat steps are exact; the collapse
-#     motion and the precrease panels are NOT represented.
-# (2) The four tucks (reference 10-13, 16-19) should use
-#     tuck_into_pocket, but it rejects this pocket: the tip lands
-#     at the centre, on the pocket mouth corner, and never travels
-#     inside the pocket union, so it raises "no pocket mouth"
-#     (see test_balloon.py).  The tucks below use the magic stack
-#     depth place="UNDER_TOP4" instead, which gives the correct
-#     flat outline and layer order but draws the arrow to the
-#     hidden tip as if folding on top.  A tuck primitive for a
-#     flap that slides under a pocket wall and stops at the mouth
-#     corner is missing.
+# Reference sequence: precrease both diagonals (valley) and the
+# horizontal midline (mountain), collapse into the waterbomb
+# base, fold the front base corners up to the apex, turn over,
+# fold the back base corners up (diamond), fold the front side
+# corners to the centre, tuck the top flaps into the side-flap
+# pockets, turn over, and repeat side corners + tucks at the
+# back.  The flat hexagon is the last flat state.
 #
-# Side-corner folds select TOP2 (front flap + the inside layer
-# hinged to it).  TOP1 also passes the validator (bent-hinge
-# allowance) but leaves the inside layer sticking out as a full
-# diamond; only the expected-outline check in test_balloon.py
-# rejects it.
+# precrease() folds and unfolds in one step and records the
+# crease (face subdivision + valley/mountain kind), so
+# collapse_waterbomb can check the crease pattern instead of
+# trusting it.  The tucks use tuck_into_pocket: the tip lands
+# at the centre, a corner of the side-flap pocket, and locks
+# under the pocket wall along its mouth edge (mouth-corner
+# tuck) -- no magic stack depth.
 #
-# Internal coordinates are the sheet's own (0..100); the renderer
-# rotates +45 degrees, so the triangle apex (100,100) is top,
-# base corners (0,100)/(100,0) are left/right, and the diamond
-# is the internal square (50,50)-(100,100).  One fixed scale.
+# Coordinates: sheet (0,0)-(100,100), white side up.  Waterbomb
+# apex (sheet centre) is (50,50), base corners (0,0)/(100,0);
+# diamond apex (50,50), bottom (50,0), sides (25,25)/(75,25),
+# centre (50,25).  One fixed scale, no display rotation.
 paper(100, BACK);
-fold_p2p((0, 0), (100, 100), MOUNTAIN);
-fold_flap([[(0, 100), (100, 100)]], (50, 50), (50, 100), "AT(10,95):TOP1", "TOP", VALLEY);
-fold_flap([[(100, 0), (100, 100)]], (50, 50), (100, 50), "AT(95,10):TOP1", "TOP", VALLEY); mark_turn_over();
-turn_over(-90, 0);
-fold_flap([[(0, 100), (100, 100)]], (50, 50), (50, 100), "AT(10,95):TOP1", "TOP", VALLEY);
-fold_flap([[(100, 0), (100, 100)]], (50, 50), (100, 50), "AT(95,10):TOP1", "TOP", VALLEY);
-fold_flap([[(50, 100), (75, 75)]], (75, 100), (50, 75), "AT(55,95):TOP2", "TOP", VALLEY);
-fold_flap([[(100, 50), (75, 75)]], (100, 75), (75, 50), "AT(95,55):TOP2", "TOP", VALLEY);
-fold_flap([[(100, 100), (75, 75)]], (75, 100), (87.5, 87.5), "AT(90,95):TOP1", "UNDER_TOP4", VALLEY);
-fold_flap([[(100, 100), (75, 75)]], (87.5, 87.5), (100, 75), "AT(95,90):TOP1", "UNDER_TOP4", VALLEY); mark_turn_over();
-turn_over(-90, 0);
-fold_flap([[(50, 100), (75, 75)]], (75, 100), (50, 75), "AT(55,95):TOP2", "TOP", VALLEY);
-fold_flap([[(100, 50), (75, 75)]], (100, 75), (75, 50), "AT(95,55):TOP2", "TOP", VALLEY);
-fold_flap([[(100, 100), (75, 75)]], (75, 100), (87.5, 87.5), "AT(90,95):TOP1", "UNDER_TOP4", VALLEY);
-fold_flap([[(100, 100), (75, 75)]], (87.5, 87.5), (100, 75), "AT(95,90):TOP1", "UNDER_TOP4", VALLEY);
+precrease((0,0),(100,100),VALLEY);
+precrease((100,0),(0,100),VALLEY);
+precrease((0,100),(0,0),MOUNTAIN);
+collapse_waterbomb((50,50),(0,0),(100,0));
+fold_flap([[(0,0),(50,50)]], (25,25), (50,0), front_at((5,5),2), "TOP", VALLEY);
+fold_flap([[(100,0),(50,50)]], (75,25), (50,0), front_at((95,5),2), "TOP", VALLEY); mark_turn_over();
+turn_over(0,0);
+fold_flap([[(0,0),(50,50)]], (25,25), (50,0), front_at((5,5),2), "TOP", VALLEY);
+fold_flap([[(100,0),(50,50)]], (75,25), (50,0), front_at((95,5),2), "TOP", VALLEY);
+fold_flap([[(25,25),(50,25)]], (37.5,37.5), (37.5,12.5), front_at((30,25),4), "TOP", VALLEY);
+fold_flap([[(75,25),(50,25)]], (62.5,37.5), (62.5,12.5), front_at((70,25),4), "TOP", VALLEY);
+tuck_into_pocket((50,50),(50,25),(37.5,37.5),(50,37.5), front_at((45,45),1), front_at((42,25),4), VALLEY);
+tuck_into_pocket((50,50),(50,25),(50,37.5),(62.5,37.5), front_at((55,45),1), front_at((58,25),4), VALLEY); mark_turn_over();
+turn_over(0,0);
+fold_flap([[(25,25),(50,25)]], (37.5,37.5), (37.5,12.5), front_at((30,25),4), "TOP", VALLEY);
+fold_flap([[(75,25),(50,25)]], (62.5,37.5), (62.5,12.5), front_at((70,25),4), "TOP", VALLEY);
+tuck_into_pocket((50,50),(50,25),(37.5,37.5),(50,37.5), front_at((45,45),1), front_at((42,25),4), VALLEY);
+tuck_into_pocket((50,50),(50,25),(50,37.5),(62.5,37.5), front_at((55,45),1), front_at((58,25),4), VALLEY);

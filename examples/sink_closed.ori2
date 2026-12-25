@@ -1,0 +1,35 @@
+# Closed sink on the preliminary (square) base, textbook form.
+#
+# Reference sequence: fold the square base (closed corner = sheet
+# centre, open corner = the four sheet corners, side points = edge
+# midpoints), mark the sink crease by folding the closed corner
+# down to the open corner and unfolding -- the crease joins the
+# two side points -- then push the closed corner inside to the
+# open corner WITHOUT opening the layers.  The layers stay
+# overlapped and locked between the front and back walls; that is
+# what makes it a closed sink.  (Open sink: open the layers first
+# and push the corner in without overlapping them, so it can be
+# reopened; its crease need not connect to existing vertices.)
+#
+# Result: the sunk cap disappears inside, the outline is the
+# triangle side-point / side-point / open-corner (the rest of the
+# outline is unchanged; nothing spreads), and the sunk pieces lie
+# between the equal-area front and back walls in their original
+# stack order.  sink_closed() checks all of that: closed point
+# (one interior sheet vertex, face angles summing to 360 degrees),
+# crease endpoints on existing vertices, outline losing exactly
+# the cap, locked layer order.  A shallower sink to the centre is
+# rejected because its crease ends mid-edge and does not lock.
+#
+# Coordinates are the sheet's own (0..100); the renderer rotates
+# every panel +45 degrees, so the square base shows as a diamond
+# with the closed corner at the top.  One fixed scale.
+paper(100);
+fold_p2p((100, 100), (0, 0), VALLEY);
+fold_p2p((100, 0), (0, 100), VALLEY);
+collapse_pocket((50, 50), (0, 100), (0, 0));
+turn_over(-90);
+collapse_pocket((50, 50), (100, 0), (0, 0));
+show();
+precrease((50, 50), (0, 0), VALLEY);
+sink((50, 50), (0, 0), "CLOSED");
