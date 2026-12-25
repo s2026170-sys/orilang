@@ -193,79 +193,131 @@ def run(text: str) -> list[tuple[str, OrigamiState]]:
     return history
 
 # ---------- SVG renderer ----------
-def render_svg(history: list[tuple[str, OrigamiState]], cols: int = 4, cell: int = 200) -> str:
+def _clip_segment_convex(p, q, poly):
+    """Segment p-q clipped to a convex polygon, or None (Cyrus-Beck)."""
+    signed = sum(poly[i][0]*poly[(i+1)%len(poly)][1]
+                 - poly[(i+1)%len(poly)][0]*poly[i][1] for i in range(len(poly)))
+    pts = poly if signed > 0 else poly[::-1]
+    d = (q[0]-p[0], q[1]-p[1]); t0, t1 = 0.0, 1.0
+    for i in range(len(pts)):
+        ax, ay = pts[i]; bx, by = pts[(i+1) % len(pts)]
+        e = (bx-ax, by-ay)
+        num = e[0]*(p[1]-ay) - e[1]*(p[0]-ax)
+        den = e[0]*d[1] - e[1]*d[0]
+        if abs(den) < 1e-12:
+            if num < -1e-9: return None
+            continue
+        t = -num/den
+        if den > 0: t0 = max(t0, t)
+        else: t1 = min(t1, t)
+        if t0 > t1: return None
+    return ((p[0]+t0*d[0], p[1]+t0*d[1]), (p[0]+t1*d[0], p[1]+t1*d[1]))
+
+def render_svg(history, cols=3, cell=240, rotate_deg=0.0, labels=None,
+               scale=None):
+    """Fixed-scale panel diagram.
+
+    One scale for every panel (default: sheet diagonal 141.4 fits the
+    cell), so folded paper visibly shrinks.  rotate_deg rotates every
+    panel by the same display angle (crane: +45 makes panel 1 the
+    reference diamond).  Creases are clipped to the actual face
+    polygons, not the bounding box; arrow endpoints are drawn where
+    they are (never clamped into the paper -- validate.py rejects
+    arrows that start or end outside it).  The arrow bends toward the
+    paper centroid so it stays over the paper.
+    """
     rows = math.ceil(len(history) / cols)
+    if scale is None:
+        scale = (cell - 56) / 141.4213562373095
     parts = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{cols*cell}" height="{rows*cell}" '
              f'viewBox="0 0 {cols*cell} {rows*cell}" font-family="sans-serif">',
-             f'<rect width="100%" height="100%" fill="#fafafa"/>',
+             '<rect width="100%" height="100%" fill="#fafafa"/>',
              '<defs><marker id="arr" markerWidth="8" markerHeight="8" refX="6" refY="3" '
              'orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#111"/></marker></defs>']
-    for i, entry in enumerate(history):
+    th = math.radians(rotate_deg)
+    ct, st_ = math.cos(th), math.sin(th)
+    def R(p):
+        x, y = p[0] - 50.0, p[1] - 50.0
+        return (x*ct - y*st_, x*st_ + y*ct)
+    for idx, entry in enumerate(history):
         name, st = entry[0], entry[1]
         arrow = entry[2] if len(entry) > 2 else None
-        ox, oy = (i % cols) * cell, (i // cols) * cell
-        # auto-fit: scale/offset from actual paper bounds in this panel
-        allpts = [pt for layer in st.layers for pt in layer.poly]
-        bx0 = min(pt[0] for pt in allpts); bx1 = max(pt[0] for pt in allpts)
-        by0 = min(pt[1] for pt in allpts); by1 = max(pt[1] for pt in allpts)
-        w = max(bx1-bx0, 1e-6); h = max(by1-by0, 1e-6)
-        scale = (cell-40)/140.0  # fixed scale: folded paper must look smaller
-        def T(p): return (ox + cell/2 + (p[0]-(bx0+bx1)/2)*scale,
-                          oy + cell/2 + 10 - (p[1]-(by0+by1)/2)*scale)
-        parts.append(f'<text x="{ox+20}" y="{oy+18}" font-size="13">{i}. {name}</text>')
-        # shading: lower layers darker, each layer casts a soft offset shadow
+        ox, oy = (idx % cols) * cell, (idx // cols) * cell
+        polys = [[R(pt) for pt in layer.poly] for layer in st.layers]
+        allpts = [pt for poly in polys for pt in poly]
+        cx = (min(p[0] for p in allpts) + max(p[0] for p in allpts)) / 2
+        cy = (min(p[1] for p in allpts) + max(p[1] for p in allpts)) / 2
+        def T(p, ox=ox, oy=oy, cx=cx, cy=cy):
+            return (ox + cell/2 + (p[0]-cx)*scale,
+                    oy + cell/2 + 14 - (p[1]-cy)*scale)
+        label = labels[idx] if labels and idx < len(labels) else f"{idx+1}. {name}"
+        parts.append(f'<text x="{ox+14}" y="{oy+22}" font-size="14" '
+                     f'font-weight="bold">{label}</text>')
         n = len(st.layers)
         for i, layer in enumerate(st.layers):
-            pts = " ".join(f"{x:.1f},{y:.1f}" for x, y in map(T, layer.poly))
-            depth = i / max(1, n - 1)          # 0 bottom -> 1 top
+            pts = " ".join(f"{x:.1f},{y:.1f}" for x, y in map(T, polys[i]))
+            depth = i / max(1, n - 1)
             if layer.side == "FRONT":
-                r = int(70 + 65 * depth); g = int(140 + 66 * depth); b = int(190 + 45 * depth)
+                r, g, b = int(70+65*depth), int(140+66*depth), int(190+45*depth)
             else:
-                v = int(205 + 50 * depth); r = g = b = v
-            fill = f"rgb({r},{g},{b})"
-            shadow = " ".join(f"{x+3:.1f},{y+4:.1f}" for x, y in map(T, layer.poly))
-            parts.append(f'<polygon points="{shadow}" fill="rgba(0,0,0,0.18)" stroke="none"/>')
-            parts.append(f'<polygon points="{pts}" fill="{fill}" stroke="#222" stroke-width="1.2"/>')
+                r = g = b = int(205 + 45*depth)
+            parts.append(f'<polygon points="{pts}" fill="rgb({r},{g},{b})" '
+                         f'stroke="#222" stroke-width="1.3" stroke-linejoin="round"/>')
+            # layer edge lines: inset outline for every layer under the top,
+            # so stacked layers read as separate sheets (standard diagram)
+            if i < n - 1:
+                screen = [T(pt) for pt in polys[i]]
+                gx = sum(pt[0] for pt in screen)/len(screen)
+                gy = sum(pt[1] for pt in screen)/len(screen)
+                inset = []
+                for x, y in screen:
+                    d = math.hypot(gx-x, gy-y) or 1.0
+                    inset.append((x + (gx-x)/d*4.0, y + (gy-y)/d*4.0))
+                ipts = " ".join(f"{x:.1f},{y:.1f}" for x, y in inset)
+                parts.append(f'<polygon points="{ipts}" fill="none" '
+                             f'stroke="#444" stroke-width="0.9" '
+                             f'stroke-linejoin="round"/>')
         if arrow:
-            # crease line + curved arrow src -> dst, standard symbols:
-            # valley = blue dashed, mountain = red dash-dot
             src, dst, kind = arrow
-            mx, my = (src[0]+dst[0])/2, (src[1]+dst[1])/2
-            dx, dy = dst[0]-src[0], dst[1]-src[1]
-            # crease is perpendicular bisector of src-dst
-            c1 = (mx - dy/2, my + dx/2); c2 = (mx + dy/2, my - dx/2)
             dash = "6,4" if kind == "VALLEY" else "10,3,2,3"
             color = "#2563eb" if kind == "VALLEY" else "#dc2626"
-            # clip crease segment to the paper's current bounding box
-            allpts = [pt for layer in st.layers for pt in layer.poly]
-            bx0 = min(pt[0] for pt in allpts); bx1 = max(pt[0] for pt in allpts)
-            by0 = min(pt[1] for pt in allpts); by1 = max(pt[1] for pt in allpts)
-            def clip(p, q):
-                # Liang-Barsky against bbox
-                dx, dy = q[0]-p[0], q[1]-p[1]
-                t0, t1 = 0.0, 1.0
-                for pp, qq in [(-dx, p[0]-bx0), (dx, bx1-p[0]),
-                               (-dy, p[1]-by0), (dy, by1-p[1])]:
-                    if abs(pp) < 1e-9:
-                        if qq < 0: return None
-                    else:
-                        r = qq/pp
-                        if pp < 0: t0 = max(t0, r)
-                        else: t1 = min(t1, r)
-                        if t0 > t1: return None
-                return ((p[0]+t0*dx, p[1]+t0*dy), (p[0]+t1*dx, p[1]+t1*dy))
-            clipped = clip(c1, c2)
-            if clipped: c1, c2 = clipped
-            # clamp arrow endpoints into paper bbox (no arrows from empty space)
-            src = (min(max(src[0], bx0), bx1), min(max(src[1], by0), by1))
-            dst = (min(max(dst[0], bx0), bx1), min(max(dst[1], by0), by1))
-            x1, y1 = T(c1); x2, y2 = T(c2)
-            parts.append(f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" '
-                         f'stroke="{color}" stroke-width="1.6" stroke-dasharray="{dash}"/>')
-            sx, sy = T(src); ex, ey = T(dst)
-            cx, cy = (sx+ex)/2 - (ey-sy)*0.25, (sy+ey)/2 + (ex-sx)*0.25
-            parts.append(f'<path d="M {sx:.1f} {sy:.1f} Q {cx:.1f} {cy:.1f} {ex:.1f} {ey:.1f}" '
-                         f'fill="none" stroke="#111" stroke-width="2.2" marker-end="url(#arr)"/>')
+            # crease: perpendicular bisector of src->dst, clipped per face
+            mx, my = (src[0]+dst[0])/2, (src[1]+dst[1])/2
+            dx, dy = dst[0]-src[0], dst[1]-src[1]
+            norm = math.hypot(dx, dy) or 1.0
+            ux, uy = -dy/norm, dx/norm
+            p = (mx - 1000*ux, my - 1000*uy); q = (mx + 1000*ux, my + 1000*uy)
+            drawn = set()
+            for layer in st.layers:
+                seg = _clip_segment_convex(p, q, layer.poly)
+                if not seg or math.dist(*seg) < 1e-9:
+                    continue
+                key = tuple(sorted((round(seg[0][0], 6), round(seg[0][1], 6),
+                                    round(seg[1][0], 6), round(seg[1][1], 6))))
+                if key in drawn:
+                    continue
+                drawn.add(key)
+                x1, y1 = T(R(seg[0])); x2, y2 = T(R(seg[1]))
+                parts.append(f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" '
+                             f'stroke="{color}" stroke-width="1.8" stroke-dasharray="{dash}"/>')
+            # curved arrow src -> dst bending toward the paper centroid
+            rs, rd = R(src), R(dst)
+            sx, sy = T(rs); ex, ey = T(rd)
+            # bend toward the paper: control point offset perpendicular
+            # to the arrow, on the side of the face-centroid average
+            gc = (sum(pt[0] for pt in allpts)/len(allpts),
+                  sum(pt[1] for pt in allpts)/len(allpts))
+            mxr, myr = (rs[0]+rd[0])/2, (rs[1]+rd[1])/2
+            ddx, ddy = rd[0]-rs[0], rd[1]-rs[1]
+            nn = math.hypot(ddx, ddy) or 1.0
+            px, py = -ddy/nn, ddx/nn
+            off = 0.22 * nn
+            cand = [(mxr+px*off, myr+py*off), (mxr-px*off, myr-py*off)]
+            ctrl = min(cand, key=lambda c: math.dist(c, gc))
+            ctrlx, ctrly = T(ctrl)
+            parts.append(f'<path d="M {sx:.1f} {sy:.1f} Q {ctrlx:.1f} {ctrly:.1f} '
+                         f'{ex:.1f} {ey:.1f}" fill="none" stroke="#111" '
+                         f'stroke-width="2.4" marker-end="url(#arr)"/>')
             parts.append(f'<circle cx="{sx:.1f}" cy="{sy:.1f}" r="3.5" fill="#111"/>')
     parts.append("</svg>")
     return "\n".join(parts)
