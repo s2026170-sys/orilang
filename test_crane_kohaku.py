@@ -40,7 +40,7 @@ OUTLINES = [
 EXPECTED_FOOTPRINT = [10000, 7500, 5000, 2500, 1250, 1875, 1875,
                       1250, 1250, 1250, 1553.3009, 1553.3009,
                       1035.5339, 1035.5339, 1035.5339, 1035.5339,
-                      671.9028, 559.2892, 556.4109]
+                      671.9028, 559.2892, 554.7143]
 EXPECTED_FACES = [1, 3, 5, 6, 8, 12, 12, 16, 16, 16, 28, 28, 40,
                   60, 60, 60, 80, 112, 128]
 
@@ -83,8 +83,17 @@ def has_vertex(state, pt):
 assert has_vertex(states[17], (29.7157287525381, 64.32233047033631))
 assert has_vertex(states[17], (70.2842712474619, 64.32233047033631))
 assert not has_vertex(states[18], (29.7157287525381, 64.32233047033631))
-assert has_vertex(states[18], (41.7157287525381, 52.32233047033631))
-print("neck/tail up at 18, head reversed down/in at 19")
+# head tip folds DOWN and OUTWARD (beak pointing down-left, as in
+# the reference step-14 inset), not inward across the body
+head_tip = (21.230728752538102, 55.83733047033631)
+assert has_vertex(states[18], head_tip)
+assert head_tip[1] < 64.32233047033631          # below the neck tip
+assert head_tip[0] < 29.7157287525381           # outward, left of neck
+assert not has_vertex(states[18], (41.7157287525381, 52.32233047033631))
+# panel 18 arrow also points down/outward
+arrow = vm.history[17][2][0]
+assert arrow[1][0] < arrow[0][0] and arrow[1][1] < arrow[0][1], arrow
+print("neck/tail up at 18, head reversed down/outward at 19")
 
 # deliberately wrong fixtures must be rejected
 try:
