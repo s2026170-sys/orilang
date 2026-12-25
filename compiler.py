@@ -285,7 +285,7 @@ class VM:
             "faces": lambda: len(self.state.faces) if self.state else 0,
             "crimp": self._crimp, "petal": self._petal,
             "squash": self._squash, "sink": self._sink,
-            "rabbit_ear": self._rabbit_ear, "lift": self._lift, "squash_pocket": self._squash_pocket, "collapse_pocket": self._collapse_pocket, "precrease": self._precrease, "squash_to": self._squash_to, "split_line": self._split_line, "petal_fold": self._petal_fold, "kite_precrease": self._kite_precrease, "annotate_arrow": self._annotate_arrow, "fold_to_center": self._fold_to_center, "fold_lower_to_center": self._fold_lower_to_center, "reverse_point": self._reverse_point, "reverse_points": self._reverse_points, "show": self._show, "fold_flap": self._fold_flap, "tuck_into_pocket": self._tuck_into_pocket,
+            "rabbit_ear": self._rabbit_ear, "lift": self._lift, "squash_pocket": self._squash_pocket, "collapse_pocket": self._collapse_pocket, "precrease": self._precrease, "squash_to": self._squash_to, "split_line": self._split_line, "petal_fold": self._petal_fold, "kite_precrease": self._kite_precrease, "annotate_arrow": self._annotate_arrow, "fold_to_center": self._fold_to_center, "fold_lower_to_center": self._fold_lower_to_center, "reverse_point": self._reverse_point, "reverse_points": self._reverse_points, "show": self._show, "fold_flap": self._fold_flap, "tuck_into_pocket": self._tuck_into_pocket, "fold_points": self._fold_points, "reorient": self._reorient, "show_turn_over": self._show_turn_over, "mark_turn_over": self._mark_turn_over,
         }
     def _attach_arrow(self, arrow):
         # arrow: (src, dst, kind) or (src, dst, kind, crease_a, crease_b);
@@ -312,8 +312,12 @@ class VM:
         if side == "BACK":
             self.state = self.state.turn_over()
         self._record("PAPER")
-    def _turn_over(self, rotate_deg=0):
-        self.state = self.state.turn_over(float(rotate_deg)); self._record("TURN_OVER")
+    def _turn_over(self, rotate_deg=0, symbol=1):
+        # symbol=0 when the turn-over symbol was already shown on the
+        # pre-turn panel via show_turn_over() (reference diagrams
+        # draw the symbol on the shape before it is flipped)
+        self.state = self.state.turn_over(float(rotate_deg))
+        self._record("TURN_OVER" if symbol else "TURNED_OVER")
     def _rotate(self, deg):
         self.state = self.state.rotate(float(deg)); self._record("ROTATE")
     def _fold_p2p(self, src, dst, kind="VALLEY", layers="ALL", place="AUTO"):
@@ -526,6 +530,34 @@ class VM:
                             segs[0][0], segs[0][1], 1, dst, segs))
         self._record("TUCK_INTO_POCKET")
 
+    def _fold_points(self, pairs, kind="VALLEY", layers="ALL", place="AUTO"):
+        """Fold several points in one diagram step (e.g. both right
+        corners to the centre, kohaku step 1): all arrows attach to
+        the current pre-operation panel, the folds apply in order,
+        and one result panel is recorded."""
+        pairs = [(tuple(src), tuple(dst)) for src, dst in pairs]
+        for src, dst in pairs:
+            self._attach_arrow((src, dst, kind))
+        for src, dst in pairs:
+            self.state = self.state.fold_p2p(src, dst, kind, layers, place)
+        self._record("FOLD_POINTS")
+    def _reorient(self, deg):
+        """Rotate the model in the hand between diagram steps.
+        Records no panel; combine with show() on the same line to
+        get an operation panel in the new orientation."""
+        self.state = self.state.rotate(float(deg))
+    def _show_turn_over(self):
+        """Record the current state as a turn-over panel: the symbol
+        is drawn on the pre-turn shape, as in the reference, and the
+        following turn_over(..., 0) records the flipped result."""
+        self._record("TURN_OVER")
+    def _mark_turn_over(self):
+        """Draw the turn-over symbol on the current panel (the shape
+        before flipping, as in the reference); the following
+        turn_over(..., 0) records the flipped result panel."""
+        if self.history:
+            name, layers, arrow = self.history[-1]
+            self.history[-1] = ("TURN_OVER", layers, arrow)
     def _show(self):
         """Record the current state again as its own panel, so the next
         operation's arrows land on a fresh copy of the pre-operation

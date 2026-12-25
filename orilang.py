@@ -314,7 +314,7 @@ def render_svg(history, cols=3, cell=240, rotate_deg=0.0, labels=None,
     if scale is None:
         scale = (cell - 56) / 141.4213562373095
     parts = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{cols*cell}" height="{rows*cell}" '
-             f'viewBox="0 0 {cols*cell} {rows*cell}" font-family="sans-serif">',
+             f'viewBox="0 0 {cols*cell} {rows*cell}" font-family="Noto Sans CJK JP,sans-serif">',
              '<rect width="100%" height="100%" fill="#fafafa"/>',
              '<defs><marker id="arr" markerWidth="8" markerHeight="8" refX="6" refY="3" '
              'orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#111"/></marker></defs>']

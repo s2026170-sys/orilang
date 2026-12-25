@@ -63,7 +63,18 @@ def render_diagram(src, labels, outlines, out, rotate_deg=45, cols=3,
             return (ox + cell / 2 + (p[0] - cx) * scale,
                     oy + cell / 2 + 14 - (p[1] - cy) * scale)
 
-        dr.text((ox + 14, oy + 10), labels[idx], fill=(0, 0, 0))
+        # Japanese labels need a CJK font; PIL's default is Latin only
+        label = labels[idx]
+        font = None
+        if any(ord(ch) > 127 for ch in label):
+            from PIL import ImageFont
+            for path in ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",):
+                try:
+                    font = ImageFont.truetype(path, 13)
+                    break
+                except OSError:
+                    pass
+        dr.text((ox + 10, oy + 8), label, fill=(0, 0, 0), font=font)
         n = len(state.layers)
         for i, layer in enumerate(state.layers):
             depth = i / max(1, n - 1)
